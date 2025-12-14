@@ -58,7 +58,6 @@ export const TeamIcon: React.FC<{ url?: string, name: string, className?: string
             alt={name} 
             className={clsx("object-contain", sizeClasses, className)}
             onError={() => setError(true)} 
-            loading="lazy"
         />
     );
 };

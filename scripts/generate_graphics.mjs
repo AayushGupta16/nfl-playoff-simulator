@@ -185,6 +185,9 @@ async function processTeam(team, pagePool, progress) {
       { timeout: 10 * 60 * 1000 }
     );
 
+    // Wait for logos to load from ESPN CDN
+    await page.waitForTimeout(5000);
+
     const winCard = page.locator('[data-testid="graphics-win"]');
     const lossCard = page.locator('[data-testid="graphics-loss"]');
 
