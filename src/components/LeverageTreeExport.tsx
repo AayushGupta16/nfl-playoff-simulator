@@ -21,11 +21,16 @@ interface Props {
     rootNode: LeverageNode;
     team: Team;
     onClose: () => void;
+    /** 'capture' renders only the win/loss cards for automated screenshotting */
+    mode?: 'interactive' | 'capture';
+    /** Shown in the footer as the simulation count used to compute this tree */
+    simCount?: number;
 }
 
-export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose }) => {
+export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, mode = 'interactive', simCount }) => {
     // Check if we should split (4 games = 3 levels of grandchildren)
     const shouldSplit = !!rootNode.winBranch && !!rootNode.winBranch.winBranch && !!rootNode.winBranch.winBranch.winBranch;
+    const canScenarioCards = !!rootNode.winBranch && !!rootNode.lossBranch;
     
     const mainRef = useRef<HTMLDivElement>(null);
     const winRef = useRef<HTMLDivElement>(null);
@@ -59,7 +64,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                 // Use setTimeout to ensure browser processes first download
                 setTimeout(() => {
                     console.log('Triggering Loss download...');
-                    downloadImage(lossDataUrl, `${team.name.replace(/\s+/g, '_')}_If_Loss.png`);
+                downloadImage(lossDataUrl, `${team.name.replace(/\s+/g, '_')}_If_Loss.png`);
                     console.log('Both downloads initiated');
                 }, 500);
                 
@@ -87,10 +92,12 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
         ref: React.RefObject<HTMLDivElement | null>,
         node: LeverageNode,
         scenarioLabel: React.ReactNode,
-        scenarioOdds: number
+        scenarioOdds: number,
+        testId?: string
     ) => (
         <div 
             ref={ref}
+            data-testid={testId}
             className="bg-[#fdfbf7] p-4 sm:p-8 rounded-lg shadow-lg inline-block min-w-max"
             style={{ 
                 backgroundImage: `url("data:image/svg+xml,%3Csvg width='100' height='100' viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100' height='100' filter='url(%23noise)' opacity='0.08'/%3E%3C/svg%3E")`,
@@ -135,11 +142,15 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                     <span className="text-[9px] sm:text-[10px] uppercase tracking-wider opacity-70">Open Source NFL Playoff Simulator</span>
                 </div>
                 <div className="flex flex-col items-start sm:items-end gap-0.5">
-                    <div className="flex items-center gap-1.5">
-                        <Twitter size={14} fill="currentColor" className="opacity-70" />
-                        <span>@aayushfromspace</span>
+                <div className="flex items-center gap-1.5">
+                    <Twitter size={14} fill="currentColor" className="opacity-70" />
+                    <span>@aayushfromspace</span>
                     </div>
-                    <span className="text-[8px] sm:text-[9px] opacity-60 italic">Based on 5,000 simulations</span>
+                    {typeof simCount === 'number' && simCount > 0 && (
+                        <span className="text-[8px] sm:text-[9px] opacity-60 italic">
+                            Based on {simCount.toLocaleString()} simulations
+                        </span>
+                    )}
                 </div>
             </div>
         </div>
@@ -196,15 +207,53 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                     <span className="text-[9px] sm:text-[10px] uppercase tracking-wider opacity-70">Open Source NFL Playoff Simulator</span>
                 </div>
                 <div className="flex flex-col items-start sm:items-end gap-0.5">
-                    <div className="flex items-center gap-1.5">
-                        <Twitter size={14} fill="currentColor" className="opacity-70" />
-                        <span>@aayushfromspace</span>
+                <div className="flex items-center gap-1.5">
+                    <Twitter size={14} fill="currentColor" className="opacity-70" />
+                    <span>@aayushfromspace</span>
                     </div>
-                    <span className="text-[8px] sm:text-[9px] opacity-60 italic">Based on 5,000 simulations</span>
+                    {typeof simCount === 'number' && simCount > 0 && (
+                        <span className="text-[8px] sm:text-[9px] opacity-60 italic">
+                            Based on {simCount.toLocaleString()} simulations
+                        </span>
+                    )}
                 </div>
             </div>
         </div>
     );
+
+    // Capture mode: render only the win/loss scenario cards in-flow for screenshotting
+    if (mode === 'capture') {
+        if (!canScenarioCards || !rootNode.winBranch || !rootNode.lossBranch) {
+            return (
+                <div className="p-8 bg-slate-100 text-sm text-slate-600">
+                    No win/loss scenario cards available for this team.
+                </div>
+            );
+        }
+
+        return (
+            <div className="p-8 bg-slate-100 overflow-auto flex flex-col items-center gap-6">
+                {renderSplitCard(
+                    winRef,
+                    rootNode.winBranch,
+                    <span className="flex items-center gap-1 sm:gap-2 flex-wrap">
+                        If <span className="text-green-600 font-bold not-italic">WIN</span> vs {rootNode.opponentName}
+                    </span>,
+                    rootNode.winBranch.playoffProb,
+                    "graphics-win"
+                )}
+                {renderSplitCard(
+                    lossRef,
+                    rootNode.lossBranch,
+                    <span className="flex items-center gap-1 sm:gap-2 flex-wrap">
+                        If <span className="text-red-600 font-bold not-italic">LOSS</span> vs {rootNode.opponentName}
+                    </span>,
+                    rootNode.lossBranch.playoffProb,
+                    "graphics-loss"
+                )}
+            </div>
+        );
+    }
 
     return (
         <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 backdrop-blur-sm p-2 sm:p-4 overflow-auto">
@@ -233,16 +282,16 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                     
                     {/* Scrollable container for tree cards */}
                     <div className="w-full overflow-x-auto pb-2">
-                        {renderMainCard(mainRef, rootNode)}
+                    {renderMainCard(mainRef, rootNode)}
                     </div>
                     
                     {/* Split mode hint */}
                     {shouldSplit && (
                         <p className="text-xs sm:text-sm text-slate-500 text-center">
                             📥 Download will include 2 separate images (Win/Loss scenarios)
-                        </p>
+                                </p>
                     )}
-                </div>
+                            </div>
                 
                 {/* Hidden container for split cards - positioned off-screen but rendered for capture */}
                 {shouldSplit && rootNode.winBranch && rootNode.lossBranch && (
@@ -256,14 +305,15 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                             pointerEvents: 'none'
                         }}
                     >
-                        {renderSplitCard(
-                            winRef, 
-                            rootNode.winBranch, 
+                            {renderSplitCard(
+                                winRef, 
+                                rootNode.winBranch, 
                             <span className="flex items-center gap-1 sm:gap-2 flex-wrap">
-                                If <span className="text-green-600 font-bold not-italic">WIN</span> vs {rootNode.opponentName}
-                            </span>,
-                            rootNode.winBranch.playoffProb
-                        )}
+                                    If <span className="text-green-600 font-bold not-italic">WIN</span> vs {rootNode.opponentName}
+                                </span>,
+                            rootNode.winBranch.playoffProb,
+                            "graphics-win"
+                            )}
                         <div style={{ marginTop: '16px' }}>
                             {renderSplitCard(
                                 lossRef, 
@@ -271,11 +321,12 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose })
                                 <span className="flex items-center gap-1 sm:gap-2 flex-wrap">
                                     If <span className="text-red-600 font-bold not-italic">LOSS</span> vs {rootNode.opponentName}
                                 </span>,
-                                rootNode.lossBranch.playoffProb
+                                rootNode.lossBranch.playoffProb,
+                                "graphics-loss"
                             )}
                         </div>
                     </div>
-                )}
+                    )}
             </div>
         </div>
     );
@@ -384,7 +435,7 @@ const ProbBox: React.FC<{ prob: number; isRoot?: boolean }> = ({ prob, isRoot })
     
     // Never show 100% unless it is strictly 1 (handled by floor, but good to be sure)
     // If prob is 1.0, floor is 100. If 0.999, floor is 99.
-    
+
     return (
         <div className={clsx(
             "rounded-xl flex flex-col items-center justify-center border-2 shadow-md transition-all relative overflow-hidden bg-white",

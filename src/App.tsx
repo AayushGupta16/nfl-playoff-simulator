@@ -11,6 +11,7 @@ import { GameList } from './components/GameList';
 import { Layout } from './components/Layout';
 import { Methodology } from './components/Methodology';
 import { LoadingThrobber } from './components/LoadingThrobber';
+import { Graphics } from './routes/Graphics';
 import { AlertCircle } from 'lucide-react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 
@@ -272,6 +273,7 @@ function Simulator() {
             rootNode={leverageTree} 
             team={teams.find(t => t.id === treeTeamId)!} 
             onClose={() => setLeverageTree(null)} 
+            simCount={simCount}
         />
       )}
       {error && (
@@ -379,6 +381,8 @@ function App() {
                 <Methodology />
             </Layout>
         } />
+        {/* Hidden route used by scripts to render leverage trees for screenshots */}
+        <Route path="/graphics" element={<Graphics />} />
       </Routes>
     </BrowserRouter>
   );

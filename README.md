@@ -20,6 +20,33 @@ npm run dev
 
 Open http://localhost:5173
 
+## Generate leverage-tree graphics (local)
+
+Generates win/loss leverage-tree cards for teams where **any node in the tree (any depth)** has playoff odds between **10% and 90%** and writes:
+
+- `graphics/{team_name}/win.png`
+- `graphics/{team_name}/loss.png`
+- `graphics/{team_name}/title.txt`
+
+Setup:
+
+```bash
+npm i -D playwright
+npx playwright install chromium
+```
+
+Run (50,000 sims per tree node, 4 parallel workers):
+
+```bash
+npm run generate:graphics -- --sims=50000 --outDir=graphics --concurrency=4
+```
+
+Options:
+- `--sims=N` — simulations per tree node (default: 50000)
+- `--outDir=path` — output directory (default: `graphics`)
+- `--concurrency=N` — parallel browser workers (default: 4)
+- `--headless=false` — show browser windows for debugging
+
 ## How it works
 
 1. **Fetches Market Data:** 
