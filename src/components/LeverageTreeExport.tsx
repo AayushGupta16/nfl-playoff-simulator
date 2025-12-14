@@ -4,11 +4,34 @@ import type { LeverageNode } from '../simulation/leverageTree';
 import { TeamIcon } from './TeamLogo';
 import type { Team } from '../types';
 import { clsx } from 'clsx';
-import { X } from 'lucide-react';
-import { Twitter } from 'lucide-react';
+import { X, Twitter, Share2, Download } from 'lucide-react';
 
-// Native download function
-const downloadImage = (dataUrl: string, filename: string) => {
+// Convert data URL to File object for Web Share API
+const dataUrlToFile = async (dataUrl: string, filename: string): Promise<File> => {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    return new File([blob], filename, { type: 'image/png' });
+};
+
+// Try native share (iOS Photos, Android, etc.), fall back to download
+const shareOrDownload = async (dataUrl: string, filename: string, title?: string): Promise<void> => {
+    try {
+        const file = await dataUrlToFile(dataUrl, filename);
+        
+        // Check if Web Share API supports file sharing (iOS Safari, Android Chrome)
+        if (navigator.canShare?.({ files: [file] })) {
+            await navigator.share({
+                files: [file],
+                title: title ?? filename,
+            });
+            return;
+        }
+    } catch (err) {
+        // Share was cancelled or failed - that's okay, fall through to download
+        console.log('Share cancelled or unavailable:', err);
+    }
+    
+    // Fallback: traditional download
     const link = document.createElement('a');
     link.download = filename;
     link.href = dataUrl;
@@ -57,23 +80,28 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                 console.log('Generating Loss scenario image...');
                 const lossDataUrl = await toPng(lossRef.current, options);
                 
-                // Now trigger both downloads
-                console.log('Triggering Win download...');
-                downloadImage(winDataUrl, `${team.name.replace(/\s+/g, '_')}_If_Win.png`);
+                // Share/download both images
+                const winFilename = `${team.name.replace(/\s+/g, '_')}_If_Win.png`;
+                const lossFilename = `${team.name.replace(/\s+/g, '_')}_If_Loss.png`;
                 
-                // Use setTimeout to ensure browser processes first download
-                setTimeout(() => {
-                    console.log('Triggering Loss download...');
-                downloadImage(lossDataUrl, `${team.name.replace(/\s+/g, '_')}_If_Loss.png`);
-                    console.log('Both downloads initiated');
-                }, 500);
+                console.log('Sharing/downloading Win image...');
+                await shareOrDownload(winDataUrl, winFilename, `${team.name} - If Win`);
+                
+                // Small delay between shares for better UX
+                await new Promise(r => setTimeout(r, 300));
+                
+                console.log('Sharing/downloading Loss image...');
+                await shareOrDownload(lossDataUrl, lossFilename, `${team.name} - If Loss`);
+                
+                console.log('Both images processed');
                 
             } else if (mainRef.current) {
-                // Download single full tree
+                // Share/download single full tree
                 console.log('Generating image from visible tree...');
                 const dataUrl = await toPng(mainRef.current, options);
-                downloadImage(dataUrl, `${team.name.replace(/\s+/g, '_')}_Playoff_Leverage.png`);
-                console.log('Download initiated');
+                const filename = `${team.name.replace(/\s+/g, '_')}_Playoff_Leverage.png`;
+                await shareOrDownload(dataUrl, filename, `${team.name} Playoff Leverage`);
+                console.log('Image processed');
             } else {
                 console.error('No ref found to capture');
                 alert('Could not find element to capture. Please try again.');
@@ -82,10 +110,12 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
             console.error('Failed to generate image', err);
             alert(`Failed to generate image: ${err}`);
         } finally {
-            // Delay setting isGenerating to false to account for the setTimeout
-            setTimeout(() => setIsGenerating(false), 600);
+            setIsGenerating(false);
         }
     };
+    
+    // Check if native sharing is likely available (for button text)
+    const canNativeShare = typeof navigator !== 'undefined' && 'canShare' in navigator;
     
     // Helper to render a card for split scenarios
     const renderSplitCard = (
@@ -264,9 +294,15 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                         <button
                             onClick={handleDownload}
                             disabled={isGenerating}
-                            className="px-3 sm:px-4 py-2 bg-blue-600 text-white text-xs sm:text-sm font-bold rounded-lg hover:bg-blue-700 disabled:opacity-50"
+                            className="flex items-center gap-1.5 px-3 sm:px-4 py-2 bg-blue-600 text-white text-xs sm:text-sm font-bold rounded-lg hover:bg-blue-700 disabled:opacity-50"
                         >
-                            {isGenerating ? 'Generating...' : (shouldSplit ? 'Download 2 Images' : 'Download Image')}
+                            {canNativeShare ? <Share2 size={16} /> : <Download size={16} />}
+                            {isGenerating 
+                                ? 'Generating...' 
+                                : canNativeShare 
+                                    ? (shouldSplit ? 'Share 2 Images' : 'Share Image')
+                                    : (shouldSplit ? 'Download 2 Images' : 'Download Image')
+                            }
                         </button>
                         <button onClick={onClose} className="p-2 text-slate-400 hover:text-slate-600">
                             <X size={20} />
