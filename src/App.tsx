@@ -1,8 +1,10 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { fetchSchedule, fetchStandings } from './services/nflService';
 import { fetchKalshiOdds, fetchKalshiPlayoffOdds } from './services/kalshiService';
-import { applyEloOdds, createPreseasonEloMap } from './services/eloService';
+import { applyEloOdds, createBaselineEloMap } from './services/eloService';
+import { LeverageTreeExport } from './components/LeverageTreeExport';
 import type { Team, Game, SimulationResult } from './types';
+import type { LeverageNode } from './simulation/leverageTree';
 import { SimulationConfig } from './components/SimulationConfig';
 import { Results } from './components/Results';
 import { GameList } from './components/GameList';
@@ -44,6 +46,11 @@ function Simulator() {
   const [simDuration, setSimDuration] = useState<number | null>(null);
   const simStartTime = useRef<number>(0);
 
+  // Tree State
+  const [leverageTree, setLeverageTree] = useState<LeverageNode | null>(null);
+  const [treeTeamId, setTreeTeamId] = useState<string | null>(null);
+  const [loadingTree, setLoadingTree] = useState(false);
+
   // Worker Ref
   const workerRef = useRef<Worker | null>(null);
   const didLoadDataRef = useRef(false);
@@ -57,7 +64,10 @@ function Simulator() {
     workerRef.current.onmessage = (e) => {
         const { type, results, simulatedOdds, error, calibratedElos, calibrationMeta } = e.data;
         
-        if (type === 'CALIBRATION_COMPLETE') {
+        if (type === 'TREE_COMPLETE') {
+             setLeverageTree(e.data.rootNode);
+             setLoadingTree(false);
+        } else if (type === 'CALIBRATION_COMPLETE') {
             if (calibratedElos) {
                 setKalshiElos(new Map(calibratedElos));
                 setCalibrationDone(true);
@@ -112,68 +122,35 @@ function Simulator() {
       try {
         console.log("Fetching NFL data...");
         
-        // Parallelize fetching:
-        // Chain 1: Standings -> Kalshi Win Totals (Elo)
-        // Chain 2: Schedule -> Kalshi Game Odds
-        // Chain 3: Kalshi Playoff Odds
-        
-        const standingsPromise = fetchStandings();
-        const schedulePromise = fetchSchedule();
-
-        // Chain 1: Needs teams from standings
-        const eloPromise = standingsPromise.then(async (fetchedTeams) => {
-            if (fetchedTeams.length === 0) throw new Error("No teams found");
-            console.log("Fetching Kalshi Win Totals...");
-            const eloMap = await createPreseasonEloMap(fetchedTeams);
-            return { teams: fetchedTeams, eloMap };
-        });
-
-        // Chain 2: Needs games from schedule
-        const oddsPromise = schedulePromise.then(async ({ games: fetchedGames }) => {
-            console.log("Fetching Kalshi Game Odds...");
-            const kalshiOdds = await fetchKalshiOdds(fetchedGames);
-            return { games: fetchedGames, kalshiOdds };
-        });
-
-        // Chain 3: Playoff Odds
-        const playoffOddsPromise = fetchKalshiPlayoffOdds();
-
-        // Wait for all chains
-        const [
-            { teams: fetchedTeams, eloMap },
-            { games: fetchedGames, kalshiOdds },
-            playoffOdds
-        ] = await Promise.all([eloPromise, oddsPromise, playoffOddsPromise]);
+        // Parallelize: Standings, Schedule, Playoff Odds
+        const [fetchedTeams, { games: fetchedGames }, playoffOdds, kalshiOdds] = await Promise.all([
+            fetchStandings(),
+            fetchSchedule(),
+            fetchKalshiPlayoffOdds(),
+            fetchSchedule().then(({ games }) => fetchKalshiOdds(games))
+        ]);
 
         if (fetchedTeams.length === 0) {
           setError("Failed to load team data. Please check your connection.");
+          return;
         }
+
+        // Baseline Elo: all teams start at 1500. Calibration adjusts.
+        const eloMap = createBaselineEloMap(fetchedTeams);
 
         setTeams(fetchedTeams);
         setGames(fetchedGames);
         
-        console.log(`Kalshi odds loaded for ${kalshiOdds.size} games`);
-        console.log(`Kalshi Win Totals (Current Elo) loaded for ${eloMap.size} teams`);
-        console.log(`Kalshi Playoff Odds loaded for ${playoffOdds.size} teams`);
+        console.log(`Kalshi game odds: ${kalshiOdds.size}, playoff odds: ${playoffOdds.size}`);
         
         setKalshiElos(eloMap);
-        
-        // Remember pure Kalshi odds for simulation
         setMarketOdds(kalshiOdds);
         setMarketPlayoffOdds(playoffOdds);
 
-        // Apply Elo-based odds as fallback for games without Kalshi odds (Week 16-18)
+        // Elo fallback for games without Kalshi odds
         const eloFallbackOdds = applyEloOdds(fetchedGames, fetchedTeams, kalshiOdds);
-
-        // For UI, combine Kalshi odds with Elo fallback so every remaining game has a displayed probability
         const combinedOdds = new Map<string, number>(kalshiOdds);
-        eloFallbackOdds.forEach((value, gameId) => {
-            if (!combinedOdds.has(gameId)) {
-                combinedOdds.set(gameId, value);
-            }
-        });
-
-        console.log(`Combined odds (Kalshi + Elo fallback) for ${combinedOdds.size} games`);
+        eloFallbackOdds.forEach((v, id) => { if (!combinedOdds.has(id)) combinedOdds.set(id, v); });
         
         setOdds(combinedOdds);
         
@@ -271,8 +248,32 @@ function Simulator() {
       setUserPicks(new Map());
   };
 
+  const handleGenerateTree = useCallback((teamId: string) => {
+      if (!workerRef.current) return;
+      setTreeTeamId(teamId);
+      setLoadingTree(true);
+      
+      workerRef.current.postMessage({
+          action: 'GENERATE_TREE',
+          teamId,
+          count: simCount,
+          teams,
+          games,
+          odds: Array.from(marketOdds.entries()),
+          userPicks: Array.from(userPicks.entries()),
+          kalshiElos: Array.from(kalshiElos.entries())
+      });
+  }, [teams, games, marketOdds, userPicks, kalshiElos, simCount]);
+
   return (
     <Layout>
+      {leverageTree && treeTeamId && (
+        <LeverageTreeExport 
+            rootNode={leverageTree} 
+            team={teams.find(t => t.id === treeTeamId)!} 
+            onClose={() => setLeverageTree(null)} 
+        />
+      )}
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-lg shadow-sm mb-6 flex items-start gap-3">
           <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
@@ -355,6 +356,8 @@ function Simulator() {
                     simulatedOdds={simulatedOdds}
                     userPicks={userPicks}
                     onPick={handlePick}
+                    onGenerateTree={handleGenerateTree}
+                    loadingTreeId={loadingTree ? treeTeamId : null}
                  />
                 </div>
             </div>

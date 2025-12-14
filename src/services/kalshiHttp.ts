@@ -74,6 +74,10 @@ class SimpleRateLimiter {
  * - `loadData()` runs multiple Kalshi fetchers in parallel.
  * - React StrictMode in dev runs effects twice (can double traffic).
  * - Kalshi can return 429s on bursty traffic; we want a single choke point.
+ *
+ * Settings: 2 concurrent requests, 200ms minimum between starts.
+ * With the batched win totals fetch, we now make ~5-8 total requests
+ * instead of 35+, so we can afford to be less conservative.
  */
 const kalshiLimiter = new SimpleRateLimiter(2, 200);
 

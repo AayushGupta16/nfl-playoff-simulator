@@ -1,13 +1,10 @@
 # Simulation Logic
 
-10,000 Monte Carlo iterations. Each iteration simulates the rest of the season and records who makes the playoffs.
+We run 10,000 Monte Carlo simulations. Each one plays out the rest of the NFL season and records which teams make the playoffs, win their division, or grab a wild card spot.
 
 ## Game Outcomes
 
-For each unplayed game, we need a win probability. We use Kalshi prediction markets for everything:
-
-1. **Kalshi game markets** — Real-money prediction markets for upcoming games (~2 weeks out)
-2. **Kalshi-derived Elo** — For games without direct market odds (far-future weeks), we compute win probability from team Elo ratings
+For each unplayed game, we need a win probability. We pull these from Kalshi prediction markets when available (typically games within the next 2 weeks). For games further out, we fall back to Elo-based probabilities.
 
 ### Elo Formula
 
@@ -15,71 +12,62 @@ For each unplayed game, we need a win probability. We use Kalshi prediction mark
 P(Home wins) = 1 / (1 + 10^(-(HomeElo - AwayElo + 48) / 400))
 ```
 
-The +48 is home field advantage (~57% baseline for equal teams).
+The +48 represents home field advantage, which works out to roughly 57% for two equally-rated teams.
 
-### Where Elo Comes From
+### Where Elo Ratings Come From
 
-Each team's Elo is derived from Kalshi "Season Win Total" markets. The market already prices in everything: point differential, strength of schedule, injuries, etc.
+Every team starts at 1500 (league average). Before running the main simulation, we run a calibration step that adjusts these ratings until the simulated playoff probabilities match Kalshi's "Make Playoffs" market odds. This way we're backing out team strength from what the market actually believes, rather than trying to model it ourselves.
 
-1. Fetch P(team wins > k games) for k = 0..16
-2. Sum probabilities to get expected wins: `E[wins] = Σ P(wins > k)`
-3. Convert to Elo: `Elo = 1500 + (expectedWins - 8.5) × 28`
+## The Simulation Loop
 
-A team expected to win 12 games → ~1600 Elo. A 5-win team → ~1400 Elo.
+Each of the 10,000 iterations does the following:
 
-This is intentionally market-based, not a traditional Elo system that replays games. We trust the market.
-
-## Simulation loop
-
-For each of 10,000 iterations:
-
-1. Clone current standings
-2. Lock in any user-selected game outcomes
+1. Start with current standings
+2. Lock in any games the user has picked
 3. Simulate remaining games week by week:
-   - Roll random number against win probability
-   - Update team records
-   - Update Elo
-4. Apply tiebreakers to determine playoff seeding
-5. Record results
+   - Roll against the win probability to determine the outcome
+   - Update team records (wins, losses, division/conference records)
+   - Update Elo ratings based on the result
+4. Once the regular season is done, apply NFL tiebreakers to determine playoff seeding
+5. Record which teams made it
 
-## Elo updates during simulation
+## Elo Updates During Simulation
 
-When simulating games, we use a standard K-factor of 20 to update ratings. This allows simulated win streaks to improve a team's odds in subsequent simulated games.
+We use a K-factor of 20 (same as FiveThirtyEight used for NFL). This means if a team goes on a winning streak in a simulated season, their Elo goes up and they become more likely to win subsequent games. It adds path-dependence to the simulation.
 
-## Playoff-odds calibration (pre-simulation)
+## Calibration
 
-If Kalshi "Make Playoffs" markets are available, we run an **Elo calibration** step before the main simulation.
+The calibration step runs before the main simulation:
 
-- **Goal**: adjust team Elo ratings so that the simulator's *unconditional* playoff probabilities match Kalshi's market probabilities as closely as possible.
-- **Mechanism**: run short Monte Carlo batches, compare each team's simulated playoff probability to the market target, then nudge Elo up/down proportional to the difference.
-- **Stopping rule**: stop early when **RMSE across teams** is below **2%**.
-  - **RMSE** (root mean squared error) is like an average error size, but it penalizes big misses more than a plain average because it squares errors before averaging.
-- **Runtime controls**: we cap calibration to **10 rounds** and run **1000 simulations per round** (so calibration usually stops after ~5–6 rounds once RMSE drops below 2%).
+- Start all teams at 1500 Elo
+- Run a batch of 2,000 simulations
+- Compare each team's simulated playoff probability to Kalshi's market odds
+- Adjust Elo up or down proportional to the difference
+- Repeat for up to 20 rounds, stopping early if the error (RMSE) drops below 2%
 
-Calibration is implemented in `src/simulation/worker.ts`.
+This typically converges in 5-10 rounds. The whole process takes 2-3 seconds.
 
 ## Tiebreakers
 
-We implement the main early/mid NFL tiebreaker steps, then fall back to a coin toss.
+We implement the main NFL tiebreaker steps. For both division and wild card tiebreakers, we go through the criteria in order and fall back to a coin flip if nothing breaks the tie.
 
-**Division ties:**
-1. Head-to-head (sweep-only for 3+ teams)
-2. Division record  
-3. Common games (min 4 common games, not opponents)
+**Division tiebreakers:**
+1. Head-to-head record (must be a sweep for 3+ teams)
+2. Division record
+3. Record in common games (need at least 4 common opponents)
 4. Conference record
-5. Strength of Victory (weighted by games played)
-6. Strength of Schedule (weighted by games played)
-7. Coin toss
+5. Strength of Victory
+6. Strength of Schedule
+7. Coin flip
 
-**Wildcard ties:**
-1. Head-to-head (sweep-only for 3+ teams)
+**Wild card tiebreakers:**
+1. Head-to-head (sweep required for 3+ teams)
 2. Conference record
-3. Common games (min 4 common games)
-4. SOV → SOS → Coin toss
+3. Common games (4+ opponents)
+4. Strength of Victory
+5. Strength of Schedule
+6. Coin flip
 
-**Validation:**
-We have a unit test suite (`src/simulation/tieBreakers.test.ts`) that is intended to verify each of these steps individually, including the "restart after elimination" rule and multi-team edge cases.
+We don't implement the NFL's point-based tiebreakers (net points, touchdowns, etc.) since we don't simulate actual scores. In practice, ties almost never get past SOV/SOS anyway.
 
-**What we skip:** All of the NFL's point-based and "combined ranking" steps (net points in various subsets of games, net touchdowns, etc). We don't model scores for simulated games and we don't try to approximate those rules. In practice, ties rarely get past SOV/SOS.
-
-When a team is eliminated mid-tiebreaker, we restart from step 1 with remaining teams (per NFL rules).
+When a team gets eliminated mid-tiebreaker, we restart from the top with the remaining teams, per NFL rules.

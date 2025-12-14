@@ -45,33 +45,20 @@ export const Methodology: React.FC = () => {
               </div>
 
               <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-                <h3 className="font-bold text-slate-900 mb-1">2. Kalshi-Implied Elo (Win Totals)</h3>
+                <h3 className="font-bold text-slate-900 mb-1">2. Calibrated Elo Ratings</h3>
                 <p className="text-sm text-slate-600 mb-3">
-                  For future games without markets (e.g. Week 18), the simulator calculates win probability using a "Kalshi-Implied Elo." This is derived directly from each team's <strong>Season Win Total</strong> market.
+                  For future games without markets (e.g. Week 18), the simulator calculates win probability from Elo ratings. But where do those ratings come from?
                 </p>
                 <p className="text-sm text-slate-600 mb-3">
-                  If the market expects the Chiefs to win 12.5 games, the simulator converts that number into an Elo rating (~1612). This ensures that the long-term simulations align with what the market believes about each team's strength, pricing in injuries, schedule difficulty, and roster talent automatically.
-                </p>
-                <code className="block bg-slate-800 text-slate-200 p-3 rounded text-sm font-mono">
-                  Elo = 1500 + (ExpectedWins - 8.5) * 28
-                </code>
-              </div>
-
-              <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-                <h3 className="font-bold text-slate-900 mb-1">3. Playoff Odds Calibration</h3>
-                <p className="text-sm text-slate-600 mb-3">
-                  Before running the main simulation, we automatically calibrate team Elos to match Kalshi's <strong>"Make Playoffs"</strong> markets.
+                  Before running the main simulation, we run a calibration step. All teams start at 1500 (league average), then we run thousands of quick simulations and compare each team's simulated playoff probability to Kalshi's <strong>"Make Playoffs"</strong> market odds. Teams whose simulated odds are too low get their Elo bumped up; teams too high get nudged down. We repeat until the simulated probabilities match the market.
                 </p>
                 <p className="text-sm text-slate-600">
-                  We run up to 10 quick calibration rounds in the background. Each round runs ~1,000 simulations, compares each team's simulated playoff probability to the market price, and nudges Elo ratings up/down. We stop early when the overall error (RMSE across teams) falls below 2%.
-                </p>
-                <p className="text-xs text-slate-500 mt-2">
-                  RMSE (root mean squared error) is an average error measure that penalizes larger misses more than smaller ones.
+                  This reverse-engineers team strength from what the market believes about playoff odds, rather than trying to model it directly.
                 </p>
               </div>
 
               <div className="bg-slate-50 p-4 rounded-lg border border-slate-200">
-                <h3 className="font-bold text-slate-900 mb-1">4. Dynamic Simulation (Momentum)</h3>
+                <h3 className="font-bold text-slate-900 mb-1">3. Dynamic Simulation (Momentum)</h3>
                 <p className="text-sm text-slate-600 mb-3">
                   The simulator runs through the remaining schedule week-by-week. After every simulated game, it updates the winner's Elo rating slightly (and lowers the loser's).
                 </p>

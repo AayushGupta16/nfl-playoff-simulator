@@ -15,6 +15,8 @@ interface Props {
   simulatedOdds?: Map<string, number>;
   userPicks: Map<string, string>;
   onPick: (gameId: string, winnerId: string | null) => void;
+  onGenerateTree?: (teamId: string) => void;
+  loadingTreeId?: string | null;
 }
 
 type SortField = 'name' | 'prob' | 'div' | 'seed1' | 'wc';
@@ -28,7 +30,9 @@ export const Results: React.FC<Props> = ({
     odds,
     simulatedOdds,
     userPicks,
-    onPick
+    onPick,
+    onGenerateTree,
+    loadingTreeId
 }) => {
   const [sortField, setSortField] = useState<SortField>('prob');
   const [sortDesc, setSortDesc] = useState(true);
@@ -297,6 +301,18 @@ export const Results: React.FC<Props> = ({
                         <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm mx-2 sm:mx-0 my-1">
                             <div className="bg-slate-50 px-3 py-2 border-b border-slate-100 flex items-center justify-between">
                                 <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Remaining Schedule</span>
+                                {onGenerateTree && (
+                                    <button
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            onGenerateTree(res.teamId);
+                                        }}
+                                        disabled={loadingTreeId === res.teamId}
+                                        className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors disabled:opacity-50"
+                                    >
+                                        {loadingTreeId === res.teamId ? 'Generating...' : 'Export Tree'}
+                                    </button>
+                                )}
                             </div>
                             <div className="divide-y divide-slate-100">
                                 {(() => {
