@@ -13,25 +13,31 @@ const dataUrlToFile = async (dataUrl: string, filename: string): Promise<File> =
     return new File([blob], filename, { type: 'image/png' });
 };
 
-// Try native share (iOS Photos, Android, etc.), fall back to download
+// Check if on iOS device (iPhone/iPad) - Mac Safari supports share but download is better UX
+const isIOSDevice = () => typeof navigator !== 'undefined' && /iPhone|iPad|iPod/.test(navigator.userAgent);
+
+// Try native share on iOS only, otherwise download directly
 const shareOrDownload = async (dataUrl: string, filename: string, title?: string): Promise<void> => {
-    try {
-        const file = await dataUrlToFile(dataUrl, filename);
-        
-        // Check if Web Share API supports file sharing (iOS Safari, Android Chrome)
-        if (navigator.canShare?.({ files: [file] })) {
-            await navigator.share({
-                files: [file],
-                title: title ?? filename,
-            });
-            return;
+    // Only attempt native share on iOS devices
+    if (isIOSDevice()) {
+        try {
+            const file = await dataUrlToFile(dataUrl, filename);
+            
+            // Check if Web Share API supports file sharing
+            if (navigator.canShare?.({ files: [file] })) {
+                await navigator.share({
+                    files: [file],
+                    title: title ?? filename,
+                });
+                return;
+            }
+        } catch (err) {
+            // Share was cancelled or failed - fall through to download
+            console.log('Share cancelled or unavailable:', err);
         }
-    } catch (err) {
-        // Share was cancelled or failed - that's okay, fall through to download
-        console.log('Share cancelled or unavailable:', err);
     }
     
-    // Fallback: traditional download
+    // Direct download for Mac/desktop or as fallback
     const link = document.createElement('a');
     link.download = filename;
     link.href = dataUrl;
@@ -115,7 +121,8 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
     };
     
     // Check if native sharing is likely available (for button text)
-    const canNativeShare = typeof navigator !== 'undefined' && 'canShare' in navigator;
+    // Only enable on iPhone/iPad, not Mac - Mac Safari supports canShare but download is better UX
+    const canNativeShare = isIOSDevice() && 'canShare' in navigator;
     
     // Helper to render a card for split scenarios
     const renderSplitCard = (

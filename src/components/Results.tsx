@@ -38,6 +38,18 @@ export const Results: React.FC<Props> = ({
   const [sortDesc, setSortDesc] = useState(true);
   const [conferenceFilter, setConferenceFilter] = useState<'ALL' | 'AFC' | 'NFC'>('ALL');
   const [expandedTeamId, setExpandedTeamId] = useState<string | null>(null);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    if (loadingTreeId) {
+        setProgress(0);
+        // Start animation after a brief tick to ensure 0% is rendered first
+        const timer = setTimeout(() => setProgress(100), 50);
+        return () => clearTimeout(timer);
+    } else {
+        setProgress(0);
+    }
+  }, [loadingTreeId]);
 
   const teamMap = useMemo(() => new Map(teams.map(t => [t.id, t])), [teams]);
   const expandedRowRef = useRef<HTMLTableRowElement | null>(null);
@@ -308,9 +320,20 @@ export const Results: React.FC<Props> = ({
                                             onGenerateTree(res.teamId);
                                         }}
                                         disabled={loadingTreeId === res.teamId}
-                                        className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors disabled:opacity-50"
+                                        className="relative overflow-hidden px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors disabled:cursor-wait"
                                     >
-                                        {loadingTreeId === res.teamId ? 'Generating...' : 'Export Tree'}
+                                        {loadingTreeId === res.teamId && (
+                                            <div 
+                                                className="absolute left-0 top-0 bottom-0 bg-blue-200/50 transition-all ease-linear"
+                                                style={{ 
+                                                    width: `${progress}%`, 
+                                                    transitionDuration: '15s' 
+                                                }}
+                                            />
+                                        )}
+                                        <span className="relative z-10">
+                                            {loadingTreeId === res.teamId ? 'Generating...' : 'Win/Loss Tree'}
+                                        </span>
                                     </button>
                                 )}
                             </div>
