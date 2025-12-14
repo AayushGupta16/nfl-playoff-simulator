@@ -300,7 +300,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                             {isGenerating 
                                 ? 'Generating...' 
                                 : canNativeShare 
-                                    ? (shouldSplit ? 'Share 2 Images' : 'Share Image')
+                                    ? (shouldSplit ? 'Save' : 'Save')
                                     : (shouldSplit ? 'Download 2 Images' : 'Download Image')
                             }
                         </button>

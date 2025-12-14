@@ -4,6 +4,7 @@ import { fetchKalshiOdds, fetchKalshiPlayoffOdds } from '../services/kalshiServi
 import { applyEloOdds, createBaselineEloMap } from '../services/eloService';
 import type { Game, Team } from '../types';
 import type { LeverageNode } from '../simulation/leverageTree';
+import { generateParallelLeverageTree, terminatePool } from '../simulation/parallelLeverageTree';
 import { LeverageTreeExport } from '../components/LeverageTreeExport';
 
 type GraphicsTeam = { id: string; name: string; logo?: string };
@@ -63,8 +64,6 @@ export function Graphics() {
   const [treeTeamId, setTreeTeamId] = useState<string | null>(null);
   const [leverageTree, setLeverageTree] = useState<LeverageNode | null>(null);
   const [treeSimCount, setTreeSimCount] = useState<number>(50000);
-  const pendingResolveRef = useRef<((node: LeverageNode) => void) | null>(null);
-  const pendingRejectRef = useRef<((err: unknown) => void) | null>(null);
 
   const graphicsTeams: GraphicsTeam[] = useMemo(
     () => teams.map(t => ({ id: t.id, name: t.name, logo: t.logo })),
@@ -79,27 +78,21 @@ export function Graphics() {
     workerRef.current.onmessage = (e) => {
       const { type, error: workerError } = e.data;
 
-      if (type === 'TREE_COMPLETE') {
-        const node: LeverageNode = e.data.rootNode;
-        setLeverageTree(node);
-        pendingResolveRef.current?.(node);
-        pendingResolveRef.current = null;
-        pendingRejectRef.current = null;
-      } else if (type === 'CALIBRATION_COMPLETE') {
+      if (type === 'CALIBRATION_COMPLETE') {
         const calibratedElos = e.data.calibratedElos as [string, number][] | undefined;
         if (calibratedElos) setKalshiElos(new Map(calibratedElos));
         setCalibrationDone(true);
         calibrationStartedRef.current = false;
       } else if (type === 'ERROR') {
-        pendingRejectRef.current?.(workerError);
-        pendingResolveRef.current = null;
-        pendingRejectRef.current = null;
         setError(String(workerError ?? 'Worker error'));
         calibrationStartedRef.current = false;
       }
     };
 
-    return () => workerRef.current?.terminate();
+    return () => {
+      workerRef.current?.terminate();
+      terminatePool(); // Clean up parallel simulation workers
+    };
   }, []);
 
   const loadData = useCallback(async () => {
@@ -168,25 +161,20 @@ export function Graphics() {
     window.__GRAPHICS_TEAMS__ = graphicsTeams;
   }, [loadingData, error, calibrationDone, graphicsTeams]);
 
+  // Use parallel tree generation (4 workers by default)
   const runTreeGeneration = useCallback((teamId: string, sims: number): Promise<LeverageNode> => {
-    return new Promise<LeverageNode>((resolve, reject) => {
-      pendingResolveRef.current = resolve;
-      pendingRejectRef.current = reject;
-      workerRef.current!.postMessage({
-        action: 'GENERATE_TREE',
-        teamId,
-        teams,
-        games,
-        count: sims,
-        odds: Array.from(marketOdds.entries()),
-        userPicks: [],
-        kalshiElos: Array.from(kalshiElos.entries()),
-      });
-    });
+    return generateParallelLeverageTree(
+      teamId,
+      teams,
+      games,
+      marketOdds,
+      kalshiElos,
+      sims,
+      4 // 4 parallel workers
+    );
   }, [games, kalshiElos, marketOdds, teams]);
 
   const generateTree = useCallback(async (teamId: string, simCount: number): Promise<GraphicsResult> => {
-    if (!workerRef.current) throw new Error('Worker not initialized');
     if (loadingData) throw new Error('Still loading data');
     if (error) throw new Error(error);
     if (!calibrationDone) throw new Error('Calibration not done yet');
