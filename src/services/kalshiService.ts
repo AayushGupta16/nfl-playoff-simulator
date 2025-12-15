@@ -178,17 +178,52 @@ export const fetchKalshiPlayoffOdds = async (): Promise<Map<string, number>> => 
         const markets = await fetchAllOpenMarkets('KXNFLPLAYOFF');
 
         markets.forEach((m: any) => {
-            // Ticker format: KXNFLPLAYOFF-26-KC
-            const parts = m.ticker.split('-'); 
-            if (parts.length < 3) return;
-            const abbr = parts[parts.length - 1];
-            const teamName = ABBR_TO_NAME[abbr];
-            if (!teamName) return;
-            
-            if (m.last_price > 0) {
-                // last_price is 0-100
-                playoffOdds.set(teamName, m.last_price / 100);
+            // Prefer parsing team from title because ticker formats can vary across seasons/products.
+            // Title format (observed): "Will the Buffalo Bills make the playoffs?"
+            let teamName: string | undefined;
+            if (typeof m.title === 'string') {
+                const match = /^Will the (.+) make the playoffs\??$/i.exec(m.title.trim());
+                if (match?.[1]) teamName = match[1].trim();
             }
+
+            if (!teamName && typeof m.ticker === 'string') {
+                // Fallback: attempt to parse team abbreviation from ticker.
+                // Example format (historical): KXNFLPLAYOFF-26-KC
+                const parts = m.ticker.split('-');
+                const abbr = parts.length >= 2 ? parts[parts.length - 1] : undefined;
+                if (abbr) {
+                    const abbrAliases: Record<string, string> = {
+                        // Kalshi/ESPN abbreviation variants
+                        JAX: 'Jacksonville Jaguars',
+                        JAC: 'Jacksonville Jaguars',
+                        WSH: 'Washington Commanders',
+                        WAS: 'Washington Commanders',
+                        LAR: 'Los Angeles Rams',
+                        LA: 'Los Angeles Rams',
+                    };
+                    teamName = ABBR_TO_NAME[abbr] ?? abbrAliases[abbr];
+                }
+            }
+
+            if (!teamName) return;
+
+            // For "make playoffs" markets, `last_price` can be 0 (no trades) or stale.
+            // Prefer the quoted market: midpoint of bid/ask when available, else fall back.
+            const yesBid = typeof m.yes_bid === 'number' ? m.yes_bid : 0;
+            const yesAsk = typeof m.yes_ask === 'number' ? m.yes_ask : 0;
+            const last = typeof m.last_price === 'number' ? m.last_price : 0;
+
+            let prob: number | undefined;
+            if (yesBid > 0 && yesAsk > 0) prob = (yesBid + yesAsk) / 200;
+            else if (yesAsk > 0) prob = yesAsk / 100;
+            else if (yesBid > 0) prob = yesBid / 100;
+            else if (last > 0) prob = last / 100;
+
+            if (prob === undefined) return;
+            // Guardrails: avoid 0/1 exact probabilities from thin quotes.
+            prob = Math.max(0.01, Math.min(0.99, prob));
+
+            playoffOdds.set(teamName, prob);
         });
         
         console.log(`Loaded Kalshi playoff odds for ${playoffOdds.size} teams`);

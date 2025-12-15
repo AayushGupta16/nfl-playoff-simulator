@@ -18,6 +18,19 @@ self.onmessage = (e: MessageEvent) => {
             const threshold = 0.02;
             const MIN_ELO = 1150;
             const MAX_ELO = 2050;
+            const PRIOR_ELO = 1500;
+            const PRIOR_PULL = 0.03; // per-round shrink toward prior to avoid ill-posed extremes
+            const MAX_ELO_STEP = 60; // max Elo change per round (before clamping)
+
+            // Late in the season, playoff probability is dominated by current record.
+            // Inferring "team strength" from playoff odds becomes ill-conditioned, so scale updates
+            // by how many games remain for the team.
+            const remainingGamesByTeam = new Map<string, number>();
+            for (const g of games) {
+                if (g.isFinished) continue;
+                remainingGamesByTeam.set(g.homeTeamId, (remainingGamesByTeam.get(g.homeTeamId) ?? 0) + 1);
+                remainingGamesByTeam.set(g.awayTeamId, (remainingGamesByTeam.get(g.awayTeamId) ?? 0) + 1);
+            }
 
             let roundsRun = 0;
             let lastMaxDiff = 0;
@@ -49,7 +62,18 @@ self.onmessage = (e: MessageEvent) => {
 
                     if (abs >= threshold) {
                         console.log(`${res.teamName}: Elo ${Math.round(currentElo)} | Diff ${(diff * 100).toFixed(1)}%`);
-                        let newElo = currentElo + diff * learningRate;
+                        const remaining = remainingGamesByTeam.get(res.teamId) ?? 0;
+                        // 0..1 scaling; if only a couple games remain, Elo updates should be small.
+                        const remainingScale = Math.min(1, remaining / 8);
+
+                        let delta = diff * learningRate * remainingScale;
+                        if (delta > MAX_ELO_STEP) delta = MAX_ELO_STEP;
+                        if (delta < -MAX_ELO_STEP) delta = -MAX_ELO_STEP;
+
+                        let newElo = currentElo + delta;
+                        // Regularize toward a reasonable prior; prevents calibration from inventing
+                        // absurdly low/high Elos to match late-season playoff probabilities.
+                        newElo = PRIOR_ELO + (newElo - PRIOR_ELO) * (1 - PRIOR_PULL);
                         // Clamp Elo to prevent unrealistic ratings for teams with 0% or 100% playoff odds
                         newElo = Math.max(MIN_ELO, Math.min(MAX_ELO, newElo));
                         eloMap.set(res.teamId, newElo);
