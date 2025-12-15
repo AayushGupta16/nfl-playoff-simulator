@@ -16,6 +16,8 @@ self.onmessage = (e: MessageEvent) => {
             const subSims = 2000;
             const learningRate = 400;
             const threshold = 0.02;
+            const MIN_ELO = 1150;
+            const MAX_ELO = 2050;
 
             let roundsRun = 0;
             let lastMaxDiff = 0;
@@ -47,7 +49,10 @@ self.onmessage = (e: MessageEvent) => {
 
                     if (abs >= threshold) {
                         console.log(`${res.teamName}: Elo ${Math.round(currentElo)} | Diff ${(diff * 100).toFixed(1)}%`);
-                        eloMap.set(res.teamId, currentElo + diff * learningRate);
+                        let newElo = currentElo + diff * learningRate;
+                        // Clamp Elo to prevent unrealistic ratings for teams with 0% or 100% playoff odds
+                        newElo = Math.max(MIN_ELO, Math.min(MAX_ELO, newElo));
+                        eloMap.set(res.teamId, newElo);
                     }
                 }
                 
