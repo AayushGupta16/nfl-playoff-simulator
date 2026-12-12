@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { Game, Team } from '../types';
+import type { Game, Team } from '../types.js';
 
 const NFL = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl';
 interface StatGroup { name: string; stats: { name: string; value: number }[] }
@@ -32,7 +32,7 @@ export function readTeamTouchdowns(data: TeamStatistics, year: number, finals: G
 
 export function touchdownMarginFromPlays(game: Game, data: GameSummary) {
     const plays = data.scoringPlays;
-    const last = plays?.at(-1);
+    const last = plays?.[plays.length - 1];
     if (!plays || (last?.homeScore ?? 0) !== game.homeScore || (last?.awayScore ?? 0) !== game.awayScore) {
         throw new Error(`Incomplete scoring plays for game ${game.id}.`);
     }

@@ -1,7 +1,7 @@
 import { nflTeams } from './nflTeams.js';
 import axios from 'axios';
 import { attachTouchdowns } from './touchdownService.js';
-import type { Team, Game } from '../types';
+import type { Team, Game } from '../types.js';
 
 const SCOREBOARD_URL = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard';
 
