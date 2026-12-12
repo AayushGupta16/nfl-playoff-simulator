@@ -24,7 +24,12 @@ async function main() {
         }
     });
     
-    const markets = res.data.markets || [];
+    const markets = (res.data.markets || []).map(m => ({
+        ...m,
+        yes_bid: Number(m.yes_bid_dollars) * 100,
+        yes_ask: Number(m.yes_ask_dollars) * 100,
+        last_price: Number(m.last_price_dollars) * 100,
+    }));
     console.log(`Found ${markets.length} markets\n`);
     
     // 2. Group by event (each event = 1 game with 2 markets)
@@ -96,5 +101,5 @@ async function main() {
     });
 }
 
-main().catch(console.error);
+main().catch(error => { console.error(error); process.exitCode = 1; });
 

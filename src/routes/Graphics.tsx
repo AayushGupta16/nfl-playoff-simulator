@@ -1,8 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchSchedule, fetchStandings } from '../services/nflService';
-import { fetchKalshiOdds, fetchKalshiPlayoffOdds } from '../services/kalshiService';
-import { applyEloOdds, createBaselineEloMap } from '../services/eloService';
-import type { Game, Team } from '../types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSeasonData } from '../services/useSeasonData';
 import type { LeverageNode } from '../simulation/leverageTree';
 import { generateParallelLeverageTree, terminatePool } from '../simulation/parallelLeverageTree';
 import { LeverageTreeExport } from '../components/LeverageTreeExport';
@@ -20,6 +17,7 @@ type GraphicsResult = {
 declare global {
   interface Window {
     __GRAPHICS_READY__?: boolean;
+    __GRAPHICS_SEASON__?: { year: number; week: number | null };
     __GRAPHICS_TEAMS__?: GraphicsTeam[];
     __GRAPHICS_GENERATE__?: (teamId: string, simCount: number) => Promise<GraphicsResult>;
   }
@@ -41,143 +39,44 @@ const hasInterestingNode = (node: LeverageNode | undefined, minThreshold = 0.1, 
   return hasInterestingNode(node.winBranch, minThreshold, maxThreshold) || hasInterestingNode(node.lossBranch, minThreshold, maxThreshold);
 };
 
-// Wider threshold for quick pre-check (5-95% catches edge cases that might land in 10-90% with more sims)
-const QUICK_CHECK_SIMS = 2000;
-const QUICK_CHECK_MIN = 0.05;
-const QUICK_CHECK_MAX = 0.95;
-
 export function Graphics() {
-  const [teams, setTeams] = useState<Team[]>([]);
-  const [games, setGames] = useState<Game[]>([]);
-  const [marketOdds, setMarketOdds] = useState<Map<string, number>>(new Map());
-  const [marketPlayoffOdds, setMarketPlayoffOdds] = useState<Map<string, number>>(new Map());
-  const [kalshiElos, setKalshiElos] = useState<Map<string, number>>(new Map());
-
-  const [loadingData, setLoadingData] = useState(true);
-  const [calibrationDone, setCalibrationDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const workerRef = useRef<Worker | null>(null);
-  const didLoadDataRef = useRef(false);
-  const calibrationStartedRef = useRef(false);
-
+  const { season, error } = useSeasonData();
+  const { seasonYear, teams, games, marketOdds, elos } = season ?? {};
   const [treeTeamId, setTreeTeamId] = useState<string | null>(null);
   const [leverageTree, setLeverageTree] = useState<LeverageNode | null>(null);
   const [treeSimCount, setTreeSimCount] = useState<number>(50000);
 
   const graphicsTeams: GraphicsTeam[] = useMemo(
-    () => teams.map(t => ({ id: t.id, name: t.name, logo: t.logo })),
+    () => (teams ?? []).map(t => ({ id: t.id, name: t.name, logo: t.logo })),
     [teams]
   );
 
+  useEffect(() => () => terminatePool(), []);
   useEffect(() => {
-    workerRef.current = new Worker(new URL('../simulation/worker.ts', import.meta.url), {
-      type: 'module'
-    });
-
-    workerRef.current.onmessage = (e) => {
-      const { type, error: workerError } = e.data;
-
-      if (type === 'CALIBRATION_COMPLETE') {
-        const calibratedElos = e.data.calibratedElos as [string, number][] | undefined;
-        if (calibratedElos) setKalshiElos(new Map(calibratedElos));
-        setCalibrationDone(true);
-        calibrationStartedRef.current = false;
-      } else if (type === 'ERROR') {
-        setError(String(workerError ?? 'Worker error'));
-        calibrationStartedRef.current = false;
-      }
-    };
-
-    return () => {
-      workerRef.current?.terminate();
-      terminatePool(); // Clean up parallel simulation workers
-    };
-  }, []);
-
-  const loadData = useCallback(async () => {
-    try {
-      const [fetchedTeams, { games: fetchedGames }, playoffOdds, kalshiOdds] = await Promise.all([
-        fetchStandings(),
-        fetchSchedule(),
-        fetchKalshiPlayoffOdds(),
-        fetchSchedule().then(({ games }) => fetchKalshiOdds(games))
-      ]);
-
-      if (fetchedTeams.length === 0) {
-        setError('Failed to load team data.');
-        return;
-      }
-
-      const eloMap = createBaselineEloMap(fetchedTeams);
-      setTeams(fetchedTeams);
-      setGames(fetchedGames);
-      setKalshiElos(eloMap);
-      setMarketOdds(kalshiOdds);
-      setMarketPlayoffOdds(playoffOdds);
-
-      // (Not used directly here, but ensures same fetch paths as the simulator.)
-      applyEloOdds(fetchedGames, fetchedTeams, kalshiOdds);
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (didLoadDataRef.current) return;
-    didLoadDataRef.current = true;
-    loadData();
-  }, [loadData]);
-
-  useEffect(() => {
-    if (loadingData) return;
-    if (calibrationDone) return;
-    if (!workerRef.current) return;
-    if (teams.length === 0 || games.length === 0) return;
-    if (calibrationStartedRef.current) return;
-
-    if (marketPlayoffOdds.size === 0) {
-      setCalibrationDone(true);
-      return;
-    }
-
-    calibrationStartedRef.current = true;
-    workerRef.current.postMessage({
-      action: 'CALIBRATE',
-      teams,
-      games,
-      count: 1000,
-      odds: Array.from(marketOdds.entries()),
-      userPicks: [],
-      kalshiElos: Array.from(kalshiElos.entries()),
-      targetPlayoffOdds: Array.from(marketPlayoffOdds.entries()),
-    });
-  }, [loadingData, calibrationDone, teams, games, marketOdds, kalshiElos, marketPlayoffOdds]);
-
-  useEffect(() => {
-    window.__GRAPHICS_READY__ = !loadingData && !error && calibrationDone;
+    window.__GRAPHICS_READY__ = !!season;
     window.__GRAPHICS_TEAMS__ = graphicsTeams;
-  }, [loadingData, error, calibrationDone, graphicsTeams]);
+    if (season) window.__GRAPHICS_SEASON__ = { year: season.seasonYear, week: season.currentWeek };
+    return () => { delete window.__GRAPHICS_READY__; delete window.__GRAPHICS_TEAMS__; delete window.__GRAPHICS_SEASON__; };
+  }, [season, graphicsTeams]);
 
   // Use parallel tree generation (4 workers by default)
   const runTreeGeneration = useCallback((teamId: string, sims: number): Promise<LeverageNode> => {
+    if (!teams || !games || !marketOdds || !elos) throw new Error('Still loading the season.');
     return generateParallelLeverageTree(
       teamId,
       teams,
       games,
       marketOdds,
-      kalshiElos,
+      elos,
       sims,
-      4 // 4 parallel workers
+      4,
+      seasonYear
     );
-  }, [games, kalshiElos, marketOdds, teams]);
+  }, [games, elos, marketOdds, teams, seasonYear]);
 
   const generateTree = useCallback(async (teamId: string, simCount: number): Promise<GraphicsResult> => {
-    if (loadingData) throw new Error('Still loading data');
     if (error) throw new Error(error);
-    if (!calibrationDone) throw new Error('Calibration not done yet');
+    if (!teams || !games) throw new Error('Still loading the season.');
 
     const team = teams.find(t => t.id === teamId);
     if (!team) throw new Error(`Unknown teamId: ${teamId}`);
@@ -185,7 +84,7 @@ export function Graphics() {
     const mascot = mascotFromTeamName(team.name);
     const makeResult = (node: LeverageNode | null, included: boolean): GraphicsResult => {
       const week = node && typeof node.week === 'number' ? node.week : null;
-      const title = `The ${possessive(mascot)} road to the playoffs: win/loss tree | Week ${week ?? ''}`.trim();
+      const title = `The ${possessive(mascot)} road to the ${seasonYear} NFL playoffs | Week ${week ?? ''}`.trim();
       return {
         included,
         dirName: dirNameForTeam(team.name),
@@ -195,20 +94,10 @@ export function Graphics() {
       };
     };
 
-    // Phase 1: Quick check with fewer sims and wider threshold
-    // Skip the full run if no node is even close to interesting
-    if (simCount > QUICK_CHECK_SIMS) {
-      const quickNode = await runTreeGeneration(teamId, QUICK_CHECK_SIMS);
-      const quickHasWinLoss = !!quickNode.winBranch && !!quickNode.lossBranch;
-      const quickInteresting = hasInterestingNode(quickNode, QUICK_CHECK_MIN, QUICK_CHECK_MAX);
-      
-      if (!quickHasWinLoss || !quickInteresting) {
-        // Not interesting even with wider threshold → skip full run
-        return makeResult(quickNode, false);
-      }
+    if (!games.some(g => !g.isFinished && (g.homeTeamId === teamId || g.awayTeamId === teamId))) {
+      return makeResult(null, false);
     }
 
-    // Phase 2: Full simulation
     setTreeTeamId(teamId);
     setLeverageTree(null);
     setTreeSimCount(simCount);
@@ -226,12 +115,11 @@ export function Graphics() {
     }
 
     return makeResult(node, included);
-  }, [calibrationDone, error, loadingData, teams, runTreeGeneration]);
+  }, [error, teams, games, seasonYear, runTreeGeneration]);
 
   useEffect(() => {
     window.__GRAPHICS_GENERATE__ = generateTree;
     return () => {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
       delete window.__GRAPHICS_GENERATE__;
     };
   }, [generateTree]);
@@ -246,17 +134,18 @@ export function Graphics() {
           This page is intended for automated screenshotting. It exposes <code>window.__GRAPHICS_GENERATE__</code>.
         </p>
         <div className="mt-2 text-xs text-slate-500 font-mono">
-          ready={String(!loadingData && !error && calibrationDone)} teams={teams.length} games={games.length}
+          ready={String(!!season)} teams={teams?.length ?? 0} games={games?.length ?? 0}
         </div>
         {error && <div className="mt-3 text-sm text-red-700">Error: {error}</div>}
       </div>
 
-      {leverageTree && treeTeamId && (
+      {leverageTree && treeTeamId && teams && (
         <LeverageTreeExport
           rootNode={leverageTree}
           team={teams.find(t => t.id === treeTeamId)!}
           onClose={() => {}}
           mode="capture"
+          seasonYear={seasonYear}
           simCount={treeSimCount}
         />
       )}

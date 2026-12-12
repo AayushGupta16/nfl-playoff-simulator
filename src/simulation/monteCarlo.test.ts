@@ -2,6 +2,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { runSimulation, eloDiffToWinProb, winProbToEloDiff } from './monteCarlo';
 import type { Team, Game } from '../types';
 import { vi } from 'vitest';
+import { generateLeverageTree } from './leverageTree';
+import { calculateWinProbability, createBaselineEloMap } from '../services/eloService';
 
 // Mock Data Helpers
 const createMockTeam = (id: string, name: string): Team => ({
@@ -101,5 +103,62 @@ describe('Monte Carlo Simulation Logic', () => {
         // Should respect market odds (~85% for CHI) rather than 50% Elo baseline
         expect(chiWinProb).toBeGreaterThan(0.80);
     });
+
+    it('uses travel and rest for unpriced games while honoring quotes and picks', () => {
+        const teams = [createMockTeam('NYG', 'Giants'), createMockTeam('SEA', 'Seahawks')];
+        const games = [{ ...createMockGame('g', 1, 'NYG', 'SEA'), homeScheduleElo: -35 }];
+        const ratings = createBaselineEloMap(teams, games);
+        const homeWins = (odds: Map<string, number>, picks = new Map<string, string>()) =>
+            runSimulation(teams, games, 1, odds, ratings, picks, {}, () => 0.54).simulatedOdds.get('g');
+        expect(homeWins(new Map())).toBe(0);
+        expect(homeWins(new Map([['g', 0.70]]))).toBe(1);
+        expect(homeWins(new Map([['g', 0.70]]), new Map([['g', 'SEA']]))).toBe(0);
+    });
+
+    it('does not credit an away win when all sampled outcomes are ties', () => {
+        const teams = [createMockTeam('A', 'A'), createMockTeam('B', 'B')];
+        const games = [createMockGame('g', 1, 'A', 'B')];
+        const elos = createBaselineEloMap(teams, games);
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        expect(runSimulation(teams, games, 1, new Map(), elos).simulatedOdds.has('g')).toBe(false);
+    });
+
+    it('rejects zero simulations before producing probabilities', () => {
+        expect(() => runSimulation([], [], 0, new Map(), new Map())).toThrow(/count/);
+    });
+
+    it('uses completed results for fallback Elo and treats neutral sites symmetrically', () => {
+        const teams = [createMockTeam('A', 'A'), createMockTeam('B', 'B')];
+        const game = { ...createMockGame('g', 1, 'A', 'B'), isFinished: true,
+            neutralSite: true, homeScore: 21, awayScore: 7, winnerId: 'A' };
+        const elos = createBaselineEloMap(teams, [game]);
+        expect(elos.get('A')).toBeGreaterThan(1500);
+        expect(elos.get('A')! + elos.get('B')!).toBeCloseTo(3000);
+        expect(calculateWinProbability(1500, 1500, true, true)).toBe(0.5);
+        expect(calculateWinProbability(1500, 1500, true)).toBeGreaterThan(0.5);
+    });
+
+    it('keeps locked picks throughout a scenario tree', () => {
+        const teams = ['A', 'B', 'C', 'D', 'E'].map(id => createMockTeam(id, id));
+        const games = [createMockGame('locked', 1, 'A', 'B'), createMockGame('open', 2, 'A', 'C'),
+            createMockGame('other', 2, 'D', 'E')];
+        const picks = new Map([['locked', 'A'], ['other', 'D']]);
+        const elos = createBaselineEloMap(teams, games);
+        vi.spyOn(Math, 'random').mockReturnValue(0.75);
+        const tree = generateLeverageTree('A', teams, games, new Map(), elos, 1, picks);
+        expect(tree.gameId).toBe('open');
+        for (const [winner, branch] of [['A', tree.winBranch], ['C', tree.lossBranch]] as const) {
+            const expected = runSimulation(teams, games, 1, new Map(), elos, new Map(picks).set('open', winner));
+            expect(branch?.gameId).toBeUndefined();
+            expect(branch?.playoffProb).toBe(expected.teamResults.find(t => t.teamId === 'A')!.playoffProb);
+        }
+        expect(picks.size).toBe(2);
+    });
 });
 
+it.each([NaN, -0.1, 1.1, Infinity])('rejects an invalid game probability %s', value => {
+    const teams = [createMockTeam('A', 'Home'), createMockTeam('B', 'Away')];
+    const game = createMockGame('g', 1, 'A', 'B');
+    expect(() => runSimulation(teams, [game], 1, new Map([['g', value]]), new Map([['A', 1500], ['B', 1500]])))
+        .toThrow(/Invalid game probability/);
+});

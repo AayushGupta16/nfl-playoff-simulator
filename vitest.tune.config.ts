@@ -9,12 +9,7 @@ export default defineConfig({
     exclude: ['node_modules', 'dist'],
     // Calibration tuning is intentionally long-running (network + many sims).
     testTimeout: 60 * 60 * 1000, // 1 hour
-    pool: 'threads',
-    poolOptions: {
-      threads: {
-        singleThread: true,
-      },
-    },
+    maxWorkers: 1,
     maxConcurrency: 1,
   },
 });

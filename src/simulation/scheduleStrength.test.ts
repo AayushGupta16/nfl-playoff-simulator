@@ -14,7 +14,6 @@ const stats = (overrides: Partial<SeasonStats> = {}): SeasonStats => ({
   confTies: 0,
   sov: 0,
   sos: 0,
-  gamesPlayed: new Map(),
   ...overrides,
 });
 

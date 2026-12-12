@@ -1,25 +1,16 @@
-// Elo rating system. All teams start at 1500; calibration adjusts based on Kalshi playoff odds.
+import type { Game, Team } from '../types';
 
 const BASE_ELO = 1500;
 export const HOME_FIELD_ADVANTAGE = 48; // ~57% home win rate
 const K_FACTOR = 20;
-const ELO_PER_WIN = 28;
-
-export const winsToElo = (expectedWins: number): number => {
-    return BASE_ELO + (expectedWins - 8.5) * ELO_PER_WIN;
-};
-
-export const eloToWins = (elo: number): number => {
-    return 8.5 + (elo - BASE_ELO) / ELO_PER_WIN;
-};
-
 // P = 1 / (1 + 10^(-eloDiff/400))
 export const calculateWinProbability = (
     teamElo: number,
     opponentElo: number,
-    isHome: boolean
+    isHome: boolean,
+    neutralSite = false
 ): number => {
-    const hfa = isHome ? HOME_FIELD_ADVANTAGE : -HOME_FIELD_ADVANTAGE;
+    const hfa = neutralSite ? 0 : isHome ? HOME_FIELD_ADVANTAGE : -HOME_FIELD_ADVANTAGE;
     const diff = teamElo - opponentElo + hfa;
     const prob = 1 / (1 + Math.pow(10, -diff / 400));
     return Math.max(0.01, Math.min(0.99, prob));
@@ -39,10 +30,11 @@ export const updateEloAfterGame = (
     winnerElo: number,
     loserElo: number,
     pointDiff: number,
-    winnerWasHome: boolean
+    winnerWasHome: boolean,
+    neutralSite = false
 ): { newWinnerElo: number; newLoserElo: number; eloChange: number } => {
-    const winnerExpected = calculateWinProbability(winnerElo, loserElo, winnerWasHome);
-    const hfa = winnerWasHome ? HOME_FIELD_ADVANTAGE : -HOME_FIELD_ADVANTAGE;
+    const winnerExpected = calculateWinProbability(winnerElo, loserElo, winnerWasHome, neutralSite);
+    const hfa = neutralSite ? 0 : winnerWasHome ? HOME_FIELD_ADVANTAGE : -HOME_FIELD_ADVANTAGE;
     const eloDiffWinner = winnerElo - loserElo + hfa;
     const movMultiplier = calculateMOVMultiplier(pointDiff, eloDiffWinner);
     const eloChange = K_FACTOR * (1 - winnerExpected) * movMultiplier;
@@ -57,9 +49,10 @@ export const updateEloAfterGame = (
 export const updateEloAfterTie = (
     team1Elo: number,
     team2Elo: number,
-    team1WasHome: boolean
+    team1WasHome: boolean,
+    neutralSite = false
 ): { newTeam1Elo: number; newTeam2Elo: number } => {
-    const team1Expected = calculateWinProbability(team1Elo, team2Elo, team1WasHome);
+    const team1Expected = calculateWinProbability(team1Elo, team2Elo, team1WasHome, neutralSite);
     const eloChange = K_FACTOR * (0.5 - team1Expected);
 
     return {
@@ -68,40 +61,35 @@ export const updateEloAfterTie = (
     };
 };
 
-// Elo fallback for games without Kalshi market data (UI display only)
-export const applyEloOdds = (
-    games: Array<{ id: string; homeTeamId: string; awayTeamId: string; isFinished: boolean }>,
-    teams: Array<{ id: string; name: string; wins: number; losses: number; ties: number }>,
-    kalshiOdds: Map<string, number>
-): Map<string, number> => {
-    const fallbackOdds = new Map<string, number>();
-
-    const eloMap = new Map<string, number>();
-    teams.forEach(t => {
-        const total = t.wins + t.losses + t.ties;
-        const winPct = total > 0 ? (t.wins + 0.5 * t.ties) / total : 0.5;
-        eloMap.set(t.id, winsToElo(winPct * 17));
-    });
-
-    games.forEach(game => {
-        if (game.isFinished || kalshiOdds.has(game.id)) return;
-        if (!game.homeTeamId || !game.awayTeamId || game.homeTeamId === '-1') return;
-
-        const homeElo = eloMap.get(game.homeTeamId);
-        const awayElo = eloMap.get(game.awayTeamId);
-
-        if (homeElo !== undefined && awayElo !== undefined) {
-            fallbackOdds.set(game.id, calculateWinProbability(homeElo, awayElo, true));
+// Replay completed games once, in kickoff order, to initialize the current ratings.
+export function createBaselineEloMap(teams: Team[], games: Game[]) {
+    const ratings = new Map(teams.map(t => [t.id, BASE_ELO]));
+    for (const game of games.filter(g => g.isFinished).sort((a, b) => Date.parse(a.date) - Date.parse(b.date))) {
+        const { homeTeamId: home, awayTeamId: away, winnerId, neutralSite } = game;
+        if (winnerId === 'TIE') {
+            const tie = updateEloAfterTie(ratings.get(home)!, ratings.get(away)!, true, neutralSite);
+            ratings.set(home, tie.newTeam1Elo);
+            ratings.set(away, tie.newTeam2Elo);
+        } else if (winnerId && game.homeScore !== undefined && game.awayScore !== undefined) {
+            const loser = winnerId === home ? away : home;
+            const result = updateEloAfterGame(ratings.get(winnerId)!, ratings.get(loser)!,
+                game.homeScore - game.awayScore, winnerId === home, neutralSite);
+            ratings.set(winnerId, result.newWinnerElo);
+            ratings.set(loser, result.newLoserElo);
         }
-    });
+    }
+    return ratings;
+}
 
-    return fallbackOdds;
-};
+export function homeGameProbability(game: Game, homeElo: number, awayElo: number) {
+    return calculateWinProbability(homeElo + (game.homeScheduleElo ?? 0), awayElo, true, game.neutralSite);
+}
 
-// All teams start at 1500. Calibration adjusts based on Kalshi playoff odds.
-export const createBaselineEloMap = (teams: Array<{ id: string }>): Map<string, number> => {
-    const eloMap = new Map<string, number>();
-    teams.forEach(t => eloMap.set(t.id, BASE_ELO));
-    console.log(`Initialized ${eloMap.size} teams at baseline Elo`);
-    return eloMap;
-};
+export function gameOddsForDisplay(games: Game[], ratings: Map<string, number>, market: Map<string, number>) {
+    const odds = new Map(market);
+    for (const game of games) {
+        if (game.isFinished || odds.has(game.id)) continue;
+        odds.set(game.id, homeGameProbability(game, ratings.get(game.homeTeamId)!, ratings.get(game.awayTeamId)!));
+    }
+    return odds;
+}

@@ -20,7 +20,7 @@ interface Props {
 }
 
 export const GameCard: React.FC<Props> = ({ game, homeTeam, awayTeam, prob, userPick, onPick, contextTeamId }) => {
-  const homeProbPct = Math.round(prob * 100);
+  const homeProbPct = userPick === game.homeTeamId ? 100 : userPick === game.awayTeamId ? 0 : Math.round(prob * 100);
   const awayProbPct = 100 - homeProbPct;
   
   const isHomePicked = userPick === game.homeTeamId;
@@ -81,6 +81,7 @@ export const GameCard: React.FC<Props> = ({ game, homeTeam, awayTeam, prob, user
                             : "bg-white border-slate-300 hover:border-slate-400 text-transparent"
                     )}
                     aria-label={`Pick ${leftTeamName}`}
+                    aria-pressed={isLeftPicked}
                 >
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
@@ -109,6 +110,7 @@ export const GameCard: React.FC<Props> = ({ game, homeTeam, awayTeam, prob, user
                             : "bg-white border-slate-300 hover:border-slate-400 text-transparent"
                     )}
                     aria-label={`Pick ${rightTeamName}`}
+                    aria-pressed={isRightPicked}
                 >
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
@@ -147,6 +149,7 @@ export const GameCard: React.FC<Props> = ({ game, homeTeam, awayTeam, prob, user
                         : "bg-white border-slate-300 hover:border-slate-400 text-transparent"
                 )}
                 aria-label={`Pick ${leftTeamName}`}
+                aria-pressed={isLeftPicked}
             >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
@@ -175,6 +178,7 @@ export const GameCard: React.FC<Props> = ({ game, homeTeam, awayTeam, prob, user
                         : "bg-white border-slate-300 hover:border-slate-400 text-transparent"
                 )}
                 aria-label={`Pick ${rightTeamName}`}
+                aria-pressed={isRightPicked}
             >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />

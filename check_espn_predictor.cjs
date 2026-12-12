@@ -5,7 +5,9 @@ async function main() {
     
     // Fetch a future week (e.g., Week 16 or 17)
     const week = 13;
-    const response = await axios.get(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?week=${week}`);
+    const scoreboard = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard';
+    const { data } = await axios.get(scoreboard);
+    const response = await axios.get(scoreboard, { params: { dates: data.season.year, seasontype: 2, week } });
     
     if (response.data.events && response.data.events.length > 0) {
         const evt = response.data.events[0];

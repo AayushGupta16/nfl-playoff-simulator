@@ -1,38 +1,4 @@
-/**
- * NFL Tiebreaker Implementation (partial)
- *
- * Based on: https://www.nfl.com/standings/tie-breaking-procedures
- *
- * This implementation follows the official ordering through the "schedule strength"
- * style metrics, then falls back to a coin toss. We intentionally skip the
- * point-based and "combined ranking" steps that require detailed score modeling.
- *
- * DIVISION TIEBREAKER (two clubs) — IMPLEMENTED STEPS:
- * 1. Head-to-head
- * 2. Division record
- * 3. Common games (min 4)
- * 4. Conference record
- * 5. Strength of Victory (SOV)
- * 6. Strength of Schedule (SOS)
- * 7. Coin toss
- *
- * WILDCARD TIEBREAKER (two clubs) — IMPLEMENTED STEPS:
- * 1. Head-to-head (if played; for 3+ teams, only a clean sweep counts)
- * 2. Conference record
- * 3. Common games (min 4)
- * 4. Strength of Victory
- * 5. Strength of Schedule
- * 6. Coin toss
- *
- * NOT IMPLEMENTED:
- * - Combined ranking in points scored and points allowed (conference / all games)
- * - Net points in conference / common / all games
- * - Net touchdowns in all games
- *
- * For 3+ team ties, we apply sweep logic (one team beats all others) and then
- * fall back to the two-team procedure when possible.
- */
-
+import type { ScoringTable } from './scoring';
 import type { Team, Game } from '../types';
 
 const EPSILON = 1e-9;
@@ -49,7 +15,6 @@ export type SeasonStats = {
     confTies: number;
     sov: number;
     sos: number;
-    gamesPlayed: Map<string, 'W' | 'L' | 'T'>;
 };
 
 export type TeamStatsMap = Map<string, SeasonStats>;
@@ -104,51 +69,24 @@ const getH2HPct = (record: { wins: number; losses: number; ties: number }): numb
     return total === 0 ? 0 : (record.wins + 0.5 * record.ties) / total;
 };
 
+function commonOpponentsOf(ids: string[], opponents: Map<string, string[]>): Set<string> {
+    const common = new Set(opponents.get(ids[0]) ?? []);
+    for (const id of ids.slice(1)) {
+        const played = new Set(opponents.get(id) ?? []);
+        for (const opp of common) if (!played.has(opp)) common.delete(opp);
+    }
+    return common;
+}
+
 const getCommonGamesRecord = (
     teamId: string,
     groupIds: string[],
     teamGames: Game[],
     gameResults: Map<string, string>,
-    opponentsMap: Map<string, string[]>
+    opponentsMap: Map<string, string[]>,
+    minimumGames: number
 ): { wins: number; losses: number; ties: number; valid: boolean } => {
-    const groupSet = new Set(groupIds);
-
-    // NFL rule: "common games" requires a minimum of **four common games** (not four common opponents).
-    // So we first compute the set of common opponents, then validate that each team has played
-    // at least 4 games against that opponent set.
-    let commonOpponents: Set<string> | null = null;
-    for (const tid of groupIds) {
-        // Use a Set here only to compute the intersection of opponents.
-        // We do NOT use opponent count to validate the 4-game minimum.
-        const opps = new Set((opponentsMap.get(tid) || []).filter(o => !groupSet.has(o)));
-        if (commonOpponents === null) {
-            commonOpponents = opps;
-        } else {
-            for (const o of commonOpponents) {
-                if (!opps.has(o)) commonOpponents.delete(o);
-            }
-        }
-        if (commonOpponents.size === 0) break;
-    }
-
-    if (!commonOpponents || commonOpponents.size === 0) {
-        return { wins: 0, losses: 0, ties: 0, valid: false };
-    }
-
-    // Validate minimum 4 common games for this team.
-    let commonGamesPlayed = 0;
-    for (const g of teamGames) {
-        const isHome = g.homeTeamId === teamId;
-        const oppId = isHome ? g.awayTeamId : g.homeTeamId;
-        if (!commonOpponents.has(oppId)) continue;
-        const winner = gameResults.get(g.id);
-        if (!winner) continue;
-        commonGamesPlayed++;
-    }
-
-    if (commonGamesPlayed < 4) {
-        return { wins: 0, losses: 0, ties: 0, valid: false };
-    }
+    const commonOpponents = commonOpponentsOf(groupIds, opponentsMap);
 
     let wins = 0, losses = 0, ties = 0;
     for (const g of teamGames) {
@@ -163,7 +101,7 @@ const getCommonGamesRecord = (
         else losses++;
     }
 
-    return { wins, losses, ties, valid: true };
+    return { wins, losses, ties, valid: wins + losses + ties >= minimumGames };
 };
 
 // --- TIEBREAKER STEP DEFINITIONS ---
@@ -171,7 +109,7 @@ const getCommonGamesRecord = (
 type TiebreakerResult = { survivors: Team[]; eliminated: boolean };
 
 /**
- * For 3+ team ties, the NFL only applies head-to-head if one club has:
+ * For wild-card ties across three or more divisions, head-to-head applies if one club has:
  * - defeated each of the others (clean sweep), OR
  * - lost to each of the others (cleanly swept)
  *
@@ -243,11 +181,6 @@ const applyDivisionH2H = (
 ): TiebreakerResult => {
     if (pool.length <= 1) return { survivors: pool, eliminated: false };
 
-    // 3+ teams: sweep-only applicability (NFL rule)
-    if (pool.length >= 3) {
-        return applyMultiTeamSweepH2H(pool, gameResults, teamGamesMap);
-    }
-
     const ids = new Set(pool.map(t => t.id));
     const records = pool.map(t => {
         const games = teamGamesMap.get(t.id) ?? [];
@@ -273,31 +206,22 @@ const applyWildcardH2H = (
         return applyMultiTeamSweepH2H(pool, gameResults, teamGamesMap);
     }
 
-    const ids = new Set(pool.map(t => t.id));
-    const records = pool.map(t => {
-        const games = teamGamesMap.get(t.id) ?? [];
-        const record = getH2HRecord(t.id, ids, games, gameResults);
-        return { team: t, record, pct: getH2HPct(record) };
-    });
-
-    // 2 teams: use head-to-head percentage
-    const maxPct = Math.max(...records.map(r => r.pct));
-    const best = records.filter(r => Math.abs(r.pct - maxPct) < EPSILON).map(r => r.team);
-    return { survivors: best, eliminated: best.length < pool.length };
+    return applyDivisionH2H(pool, gameResults, teamGamesMap);
 };
 
 const applyCommonGames = (
     pool: Team[],
     gameResults: Map<string, string>,
     opponentsMap: Map<string, string[]>,
-    teamGamesMap: Map<string, Game[]>
+    teamGamesMap: Map<string, Game[]>,
+    minimumGames: number
 ): TiebreakerResult => {
     if (pool.length <= 1) return { survivors: pool, eliminated: false };
 
     const ids = pool.map(t => t.id);
     const records = pool.map(t => {
         const games = teamGamesMap.get(t.id) ?? [];
-        const record = getCommonGamesRecord(t.id, ids, games, gameResults, opponentsMap);
+        const record = getCommonGamesRecord(t.id, ids, games, gameResults, opponentsMap, minimumGames);
         const pct = record.valid
             ? (record.wins + 0.5 * record.ties) / (record.wins + record.losses + record.ties || 1)
             : -1;
@@ -314,16 +238,10 @@ const applyCommonGames = (
     return { survivors: best, eliminated: best.length < pool.length };
 };
 
-/**
- * Final tiebreaker: random selection.
- * The NFL uses a coin toss; we use Math.random().
- * This is explicitly the last resort per NFL rules.
- */
-const applyCoinToss = (pool: Team[]): TiebreakerResult => {
-    if (pool.length <= 1) return { survivors: pool, eliminated: false };
-    const winner = pool[Math.floor(Math.random() * pool.length)];
-    return { survivors: [winner], eliminated: true };
-};
+interface TieOptions {
+    scoring: () => ScoringTable;
+    random?: () => number;
+}
 
 // --- MAIN TIEBREAKER ENGINE ---
 
@@ -334,8 +252,13 @@ export const sortTeams = (
     gameResults: Map<string, string>,
     type: 'division' | 'wildcard',
     opponentsMap: Map<string, string[]>,
-    teamGamesMap?: Map<string, Game[]>
+    teamGamesMap: Map<string, Game[]> | undefined,
+    divisionRanks: Map<string, number> | undefined,
+    options: TieOptions
 ): Team[] => {
+    const gamesByTeam = teamGamesMap ?? new Map(teams.map(team => [
+        team.id, allGames.filter(game => game.homeTeamId === team.id || game.awayTeamId === team.id),
+    ]));
     const byWinPct = [...teams].sort((a, b) => {
         return getWinPct(statsMap.get(b.id)) - getWinPct(statsMap.get(a.id));
     });
@@ -362,7 +285,7 @@ export const sortTeams = (
             result.push(tiedGroup[0]);
         } else {
             const resolved = resolveTiedGroup(
-                tiedGroup, statsMap, allGames, gameResults, type, opponentsMap, teamGamesMap ?? new Map()
+                tiedGroup, statsMap, gameResults, type, opponentsMap, gamesByTeam, divisionRanks, options
             );
             result.push(...resolved);
         }
@@ -376,23 +299,42 @@ export const sortTeams = (
 const resolveTiedGroup = (
     group: Team[],
     statsMap: TeamStatsMap,
-    allGames: Game[],
     gameResults: Map<string, string>,
     type: 'division' | 'wildcard',
     opponentsMap: Map<string, string[]>,
-    teamGamesMap: Map<string, Game[]>
+    teamGamesMap: Map<string, Game[]>,
+    divisionRanks: Map<string, number> | undefined,
+    options: TieOptions
 ): Team[] => {
     const ranked: Team[] = [];
     let remaining = [...group];
 
+    // Preserve each division's order across all wildcard berths, including coin tosses.
+    if (type === 'wildcard') {
+        const ranks = divisionRanks ?? new Map<string, number>();
+        if (!divisionRanks) {
+            for (const division of new Set(group.map(t => t.division))) {
+                const peers = group.filter(t => t.division === division);
+                resolveTiedGroup(peers, statsMap, gameResults, 'division', opponentsMap, teamGamesMap, undefined, options)
+                    .forEach((t, rank) => ranks.set(t.id, rank));
+            }
+        }
+        remaining.sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!);
+    }
     while (remaining.length > 0) {
         if (remaining.length === 1) {
             ranked.push(remaining[0]);
             break;
         }
 
+        const seen = new Set<string>();
+        const pool = type === 'division' ? remaining : remaining.filter(team => {
+            if (seen.has(team.division)) return false;
+            seen.add(team.division);
+            return true;
+        });
         const winner = findTiebreakerWinner(
-            remaining, statsMap, allGames, gameResults, type, opponentsMap, teamGamesMap
+            pool, statsMap, gameResults, type, opponentsMap, teamGamesMap, options
         );
 
         ranked.push(...winner);
@@ -406,51 +348,21 @@ const resolveTiedGroup = (
 const findTiebreakerWinner = (
     candidates: Team[],
     statsMap: TeamStatsMap,
-    allGames: Game[],
     gameResults: Map<string, string>,
     type: 'division' | 'wildcard',
     opponentsMap: Map<string, string[]>,
-    teamGamesMap: Map<string, Game[]>
+    teamGamesMap: Map<string, Game[]>,
+    options: TieOptions
 ): Team[] => {
     let pool = [...candidates];
 
-    // Wildcard pre-step: best team from each division
-    if (type === 'wildcard') {
-        const byDiv = new Map<string, Team[]>();
-        pool.forEach(t => {
-            const div = t.division;
-            if (!byDiv.has(div)) byDiv.set(div, []);
-            byDiv.get(div)!.push(t);
-        });
-
-        const filtered: Team[] = [];
-        byDiv.forEach(divTeams => {
-            if (divTeams.length === 1) {
-                filtered.push(divTeams[0]);
-            } else {
-                const best = findTiebreakerWinner(
-                    divTeams, statsMap, allGames, gameResults, 'division', opponentsMap, teamGamesMap
-                );
-                filtered.push(best[0]);
-            }
-        });
-        pool = filtered;
-    }
-
     if (pool.length === 1) return pool;
 
-    const steps = buildTiebreakerSteps(type, statsMap, gameResults, opponentsMap, teamGamesMap);
+    const steps = buildTiebreakerSteps(type, statsMap, gameResults, opponentsMap, teamGamesMap, options.scoring);
 
     let stepIdx = 0;
     
-    // Maximum loop count to prevent infinite loops in case of logic error.
-    // In theory, we restart at most N-1 times (where N is number of candidates).
-    // 50 is plenty.
-    let iterations = 0;
-    const MAX_ITERATIONS = 50; 
-
-    while (stepIdx < steps.length && iterations < MAX_ITERATIONS) {
-        iterations++;
+    while (stepIdx < steps.length) {
         const { survivors, eliminated } = steps[stepIdx](pool);
 
         if (eliminated) {
@@ -462,53 +374,48 @@ const findTiebreakerWinner = (
         }
     }
 
-    // All steps exhausted, still tied: coin toss (per NFL rules)
-    return applyCoinToss(pool).survivors;
+    const random = options.random ?? Math.random;
+    return [pool[Math.floor(random() * pool.length)]];
 };
 
-/**
- * NFL tiebreaker steps we actually apply.
- *
- * DIVISION:
- * 1. Head-to-head
- * 2. Division record
- * 3. Common games (min 4)
- * 4. Conference record
- * 5. Strength of Victory (SOV)
- * 6. Strength of Schedule (SOS)
- * 7. Coin toss (handled in applyCoinToss as a last resort)
- *
- * WILDCARD:
- * 1. Head-to-head (if played; sweep logic for 3+ teams)
- * 2. Conference record
- * 3. Common games (min 4)
- * 4. Strength of Victory
- * 5. Strength of Schedule
- * 6. Coin toss
- */
 const buildTiebreakerSteps = (
     type: 'division' | 'wildcard',
     statsMap: TeamStatsMap,
     gameResults: Map<string, string>,
     opponentsMap: Map<string, string[]>,
-    teamGamesMap: Map<string, Game[]>
+    teamGamesMap: Map<string, Game[]>,
+    scoring: () => ScoringTable
 ): Array<(pool: Team[]) => TiebreakerResult> => {
     const steps: Array<(pool: Team[]) => TiebreakerResult> = [];
 
     if (type === 'division') {
         steps.push(pool => applyDivisionH2H(pool, gameResults, teamGamesMap));
         steps.push(pool => applyBestMetric(pool, t => getDivPct(statsMap.get(t.id)!)));
-        steps.push(pool => applyCommonGames(pool, gameResults, opponentsMap, teamGamesMap));
+        steps.push(pool => applyCommonGames(pool, gameResults, opponentsMap, teamGamesMap, 1));
         steps.push(pool => applyBestMetric(pool, t => getConfPct(statsMap.get(t.id)!)));
         steps.push(pool => applyBestMetric(pool, t => statsMap.get(t.id)!.sov));
         steps.push(pool => applyBestMetric(pool, t => statsMap.get(t.id)!.sos));
     } else {
         steps.push(pool => applyWildcardH2H(pool, gameResults, teamGamesMap));
         steps.push(pool => applyBestMetric(pool, t => getConfPct(statsMap.get(t.id)!)));
-        steps.push(pool => applyCommonGames(pool, gameResults, opponentsMap, teamGamesMap));
+        steps.push(pool => applyCommonGames(pool, gameResults, opponentsMap, teamGamesMap, 4));
         steps.push(pool => applyBestMetric(pool, t => statsMap.get(t.id)!.sov));
         steps.push(pool => applyBestMetric(pool, t => statsMap.get(t.id)!.sos));
     }
 
+    // Smaller ranking sums win. Equal scores share a rank, including first place.
+    for (const conferenceOnly of [true, false]) {
+        steps.push(pool => applyBestMetric(pool, t => -scoring().combinedRank(t.id, conferenceOnly)));
+    }
+    if (type === 'division') {
+        steps.push(pool => {
+            const common = commonOpponentsOf(pool.map(t => t.id), opponentsMap);
+            return applyBestMetric(pool, t => scoring().netCommon(t.id, common));
+        });
+    } else {
+        steps.push(pool => applyBestMetric(pool, t => scoring().netConference(t.id)));
+    }
+    steps.push(pool => applyBestMetric(pool, t => scoring().netAll(t.id)));
+    steps.push(pool => applyBestMetric(pool, t => scoring().netTouchdowns(t.id)));
     return steps;
 };

@@ -24,7 +24,7 @@ const parseRetryAfterMs = (value: unknown): number | undefined => {
 class SimpleRateLimiter {
   private readonly queue: Array<() => void> = [];
   private active = 0;
-  private lastStart = 0;
+  private nextStart = 0;
   private readonly maxConcurrent: number;
   private readonly minTimeMs: number;
 
@@ -36,12 +36,11 @@ class SimpleRateLimiter {
   schedule<T>(fn: () => Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const run = async () => {
-        const sinceLast = Date.now() - this.lastStart;
-        const wait = Math.max(0, this.minTimeMs - sinceLast);
-        if (wait > 0) await sleep(wait);
-
         this.active++;
-        this.lastStart = Date.now();
+        const now = Date.now();
+        const start = Math.max(now, this.nextStart);
+        this.nextStart = start + this.minTimeMs;
+        if (start > now) await sleep(start - now);
 
         try {
           const result = await fn();
@@ -67,34 +66,23 @@ class SimpleRateLimiter {
   }
 }
 
-/**
- * Shared Kalshi request limiter (process-wide).
- *
- * Why:
- * - `loadData()` runs multiple Kalshi fetchers in parallel.
- * - React StrictMode in dev runs effects twice (can double traffic).
- * - Kalshi can return 429s on bursty traffic; we want a single choke point.
- *
- * Settings: 2 concurrent requests, 200ms minimum between starts.
- * With the batched win totals fetch, we now make ~5-8 total requests
- * instead of 35+, so we can afford to be less conservative.
- */
+// At most two requests in flight, with starts spaced by 200 ms.
 const kalshiLimiter = new SimpleRateLimiter(2, 200);
 
-export async function kalshiGet<T = any>(
+export async function kalshiGet<T = unknown>(
   url: string,
   config?: AxiosRequestConfig,
   options?: { retries?: number }
 ): Promise<AxiosResponse<T>> {
-  const retries = options?.retries ?? 5;
+  const retries = options?.retries ?? 2;
 
   return await kalshiLimiter.schedule(async () => {
     let attempt = 0;
-    // eslint-disable-next-line no-constant-condition
     while (true) {
       try {
-        return await axios.get<T>(url, config);
-      } catch (err: any) {
+        return await axios.get<T>(url, { timeout: 5000, ...config });
+      } catch (err) {
+        if (!axios.isAxiosError(err)) throw err;
         const status = err?.response?.status;
         const retryAfterHeader =
           err?.response?.headers?.['retry-after'] ?? err?.response?.headers?.['Retry-After'];
@@ -108,6 +96,7 @@ export async function kalshiGet<T = any>(
         const backoffMs = jitter(Math.min(10_000, 500 * Math.pow(2, attempt)));
         const waitMs = retryAfterMs !== undefined ? Math.max(retryAfterMs, 250) : backoffMs;
 
+        if (waitMs > 10000) throw err;
         attempt++;
         await sleep(waitMs);
       }

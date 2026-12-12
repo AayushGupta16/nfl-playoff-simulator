@@ -31,7 +31,6 @@ const makeStats = (overrides: Partial<SeasonStats> = {}): SeasonStats => ({
   confTies: 0,
   sov: 0,
   sos: 0,
-  gamesPlayed: new Map(),
   ...overrides,
 });
 
@@ -47,6 +46,14 @@ const makeGame = (id: string, home: string, away: string): Game => ({
   winnerId: undefined,
   date: '2025-01-01',
 });
+
+// Record-only fixtures explicitly tie every scoring criterion.
+function rankWithEqualScores(teams: Team[], stats: TeamStatsMap, games: Game[], results: Map<string, string>,
+  type: 'division' | 'wildcard', opponents: Map<string, string[]>, teamGames?: Map<string, Game[]>, ranks?: Map<string, number>) {
+  return sortTeams(teams, stats, games, results, type, opponents, teamGames, ranks, { scoring: () => ({
+    combinedRank: () => 2, netCommon: () => 0, netConference: () => 0, netAll: () => 0, netTouchdowns: () => 0,
+  }) });
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -117,13 +124,12 @@ describe('NFL tiebreakers (targeted correctness)', () => {
 
     vi.spyOn(Math, 'random').mockReturnValue(0.99); // would choose index 1 in a 2-team coin toss
 
-    const sorted = sortTeams([A, B], statsMap, allGames, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, allGames, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
-  it('does not rank 3+ team division ties by H2H pct unless there is a sweep', () => {
-    // 3-team tie: A is 3-1 in H2H, but not a clean sweep; NFL says H2H is not applicable.
-    // Division record should decide. We set B with best division record to ensure it wins.
+  it('ranks a three-team division tie by head-to-head percentage', () => {
+    // A goes 3-1 among the tied teams. B has the better overall division record.
     const A = makeTeam('A');
     const B = makeTeam('B');
     const C = makeTeam('C');
@@ -168,8 +174,8 @@ describe('NFL tiebreakers (targeted correctness)', () => {
     statsMap.set('B', makeStats({ wins: 10, losses: 7, divWins: 5, divLosses: 1, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 }));
     statsMap.set('C', makeStats({ wins: 10, losses: 7, divWins: 3, divLosses: 3, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 }));
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
-    expect(sorted[0].id).toBe('B');
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    expect(sorted[0].id).toBe('A');
   });
 });
 
@@ -182,7 +188,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
    * Division (2 clubs) steps we claim:
    * 1) Head-to-head
    * 2) Division record
-   * 3) Common games (min 4 common games)
+   * 3) Common games
    * 4) Conference record
    * 5) SOV
    * 6) SOS
@@ -191,7 +197,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
    * Wildcard (2 clubs) steps we claim:
    * 1) Head-to-head (if played; for 3+ teams, sweep-only)
    * 2) Conference record
-   * 3) Common games (min 4 common games)
+   * 3) Common games
    * 4) SOV
    * 5) SOS
    * 6) Coin toss
@@ -217,7 +223,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted.map(t => t.id)).toEqual(['A', 'B']);
   });
 
@@ -247,11 +253,11 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
-  it('division: common games decides (minimum 4 common games, not 4 opponents)', () => {
+  it('division: repeated common opponents count once per game', () => {
     // 2 common opponents (X, Y) played twice each => 4 common games
     const A = makeTeam('A');
     const B = makeTeam('B');
@@ -304,7 +310,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -332,13 +338,11 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
-  it('division: common games is skipped if any club has <4 common games', () => {
-    // Common opponents exist (X), but only 2 common games, so common-games step must be "not applicable".
-    // Conference record should decide instead.
+  it('division: a single common game takes precedence over conference record', () => {
     const A = makeTeam('A');
     const B = makeTeam('B');
     const X = makeTeam('X');
@@ -360,7 +364,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
     opponentsMap.set('B', ['X']);
 
     const gameResults = new Map<string, string>([
-      ['ax1', 'A'],
+      ['ax1', 'X'],
       ['bx1', 'B'],
     ]);
 
@@ -369,9 +373,8 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    // No H2H and division record is tied, so conference record should decide.
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
-    expect(sorted[0].id).toBe('A');
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    expect(sorted[0].id).toBe('B');
   });
 
   it('division: SOV decides when earlier steps tie', () => {
@@ -394,7 +397,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.55, sos: 0.60 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -418,7 +421,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.55, sos: 0.58 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -449,12 +452,12 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['C', makeStats({ wins: 10, losses: 7, divWins: 3, divLosses: 3, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('B');
     expect(sorted[2].id).toBe('C');
   });
 
-  it('division: 3+ team H2H only applies as a sweep (sweeper wins)', () => {
+  it('division: unbeaten team leads a three-way head-to-head tie', () => {
     const A = makeTeam('A');
     const B = makeTeam('B');
     const C = makeTeam('C');
@@ -487,11 +490,11 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['C', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
-  it('division: 3+ team H2H only applies as a sweep (a swept team is eliminated)', () => {
+  it('division: winless team finishes last in three-way head-to-head', () => {
     // A beats B and C, B beats C -> C is swept by A and B -> eliminated at H2H step
     const A = makeTeam('A');
     const B = makeTeam('B');
@@ -525,7 +528,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['C', makeStats({ wins: 10, losses: 7, divWins: 4, divLosses: 2, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[2].id).toBe('C');
   });
 
@@ -561,7 +564,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['C', makeStats({ wins: 10, losses: 7, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -598,7 +601,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['C', makeStats({ wins: 10, losses: 7, confWins: 6, confLosses: 6, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B, C], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B, C], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
     expect(sorted[2].id).toBe('C');
   });
@@ -626,7 +629,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, confWins: 7, confLosses: 5 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -652,7 +655,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -705,7 +708,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, confWins: 7, confLosses: 5, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -730,7 +733,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
     ]);
     const gameResults = new Map<string, string>();
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -755,7 +758,7 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
     ]);
     const gameResults = new Map<string, string>();
 
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A');
   });
 
@@ -789,9 +792,33 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
       ['B', makeStats({ wins: 10, losses: 7, confWins: 6, confLosses: 6, sov: 0.5, sos: 0.5 })],
     ]);
 
-    const sorted = sortTeams([A, A2, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, A2, B], statsMap, games, gameResults, 'wildcard', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('A'); // East representative first
     expect(sorted[1].id).toBe('A2'); // then East re-enters after A is removed
+  });
+
+  it('uses the established division order for successive wild cards', () => {
+    const a = makeTeam('A');
+    const b = makeTeam('B');
+    const c = { ...makeTeam('C'), division: 'West' };
+    const teams = [a, b, c];
+    const stats = new Map(teams.map(t => [t.id, makeStats({ wins: 10, losses: 7, confWins: 7, confLosses: 5 })]));
+    stats.get('C')!.confWins++;
+    // B won the original division tiebreak. Repeating a coin toss would select A.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const ranks = new Map([['A', 2], ['B', 1], ['C', 1]]);
+    const sorted = rankWithEqualScores(teams, stats, [], new Map(), 'wildcard', new Map(), new Map(), ranks);
+    expect(sorted.map(t => t.id)).toEqual(['C', 'B', 'A']);
+  });
+
+  it('skips a wild-card common-game comparison below four games per club', () => {
+    const a = makeTeam('A');
+    const b = { ...makeTeam('B'), division: 'East' };
+    const games = [makeGame('ax', 'A', 'X'), makeGame('bx', 'B', 'X')];
+    const results = new Map([['ax', 'A'], ['bx', 'X']]);
+    const opponents = new Map([['A', ['X']], ['B', ['X']]]);
+    const stats = new Map([['A', makeStats({ sov: 0.4 })], ['B', makeStats({ sov: 0.6 })]]);
+    expect(rankWithEqualScores([a, b], stats, games, results, 'wildcard', opponents)[0].id).toBe('B');
   });
 
   it('coin toss is the final fallback when everything ties', () => {
@@ -815,9 +842,55 @@ describe('NFL tiebreakers (broad scenario coverage)', () => {
     ]);
 
     vi.spyOn(Math, 'random').mockReturnValue(0.99); // pick index 1
-    const sorted = sortTeams([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
+    const sorted = rankWithEqualScores([A, B], statsMap, games, gameResults, 'division', opponentsMap, teamGamesMap);
     expect(sorted[0].id).toBe('B');
   });
 });
 
 
+
+describe('points and touchdown criteria after strength of schedule', () => {
+  const metric = ['conference rank', 'league rank', 'net common', 'net conference', 'net all', 'net touchdowns'] as const;
+  // Give later criteria the opposite preference to prove the first difference wins.
+  for (const type of ['division', 'wildcard'] as const) {
+    const applicable = metric.filter(label => label !== (type === 'division' ? 'net conference' : 'net common'));
+    for (const [index, stage] of applicable.entries()) {
+      it(`uses ${stage} in order for a ${type} tie`, () => {
+        const A = makeTeam('A'), B = makeTeam('B');
+        if (type === 'wildcard') B.division = 'West';
+        const value = (label: typeof metric[number], id: string) => {
+          const step = applicable.indexOf(label);
+          if (step < index) return 0;
+          return Number((step === index) === (id === 'B'));
+        };
+        const scoring = () => ({
+          combinedRank: (id: string, conf: boolean) => 4 - value(conf ? 'conference rank' : 'league rank', id),
+          netCommon: (id: string, common: Set<string>) => {
+            expect([...common]).toEqual(['X']);
+            return value('net common', id);
+          },
+          netConference: (id: string) => value('net conference', id),
+          netAll: (id: string) => value('net all', id),
+          netTouchdowns: (id: string) => value('net touchdowns', id),
+        });
+        const teams = [A, B], stats = new Map(teams.map(t => [t.id, makeStats()]));
+        const opponents = new Map([['A', ['B', 'X', 'Y']], ['B', ['A', 'X', 'Z']]]);
+        const result = sortTeams(teams, stats, [], new Map(), type, opponents, undefined, undefined, {
+          scoring, random: () => { throw new Error('premature coin toss'); },
+        });
+        expect(result[0].id).toBe('B');
+      });
+    }
+  }
+  it('draws only after equal net touchdowns', () => {
+    const teams = [makeTeam('A'), makeTeam('B')];
+    const visited = vi.fn(() => 0);
+    const rank = (random: () => number) => sortTeams(teams, new Map(teams.map(t => [t.id, makeStats()])),
+      [], new Map(), 'division', new Map(), undefined, undefined, { random, scoring: () => ({
+        combinedRank: () => 2, netCommon: () => 0, netConference: () => 0, netAll: () => 0, netTouchdowns: visited,
+      }) });
+    expect(rank(() => 0)[0].id).toBe('A');
+    expect(rank(() => 0.9999)[0].id).toBe('B');
+    expect(visited).toHaveBeenCalledTimes(4);
+  });
+});

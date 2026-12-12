@@ -3,16 +3,9 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'scripts/backtest/**/*.test.ts'],
     exclude: ['node_modules', 'dist'],
-    // Work around worker shutdown recursion on newer Node runtimes.
-    // These tests are small; run in a single thread.
-    pool: 'threads',
-    poolOptions: {
-      threads: {
-        singleThread: true,
-      },
-    },
+    maxWorkers: 1,
     maxConcurrency: 1,
   },
 });

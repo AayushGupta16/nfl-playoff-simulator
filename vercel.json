@@ -1,9 +1,11 @@
 {
   "rewrites": [
     {
-      "source": "/api/kalshi/:path*",
-      "destination": "/api/kalshi/:path*"
-    }
+      "source": "/api/kalshi/markets",
+      "destination": "/api/kalshi"
+    },
+    { "source": "/methodology", "destination": "/index.html" },
+    { "source": "/graphics", "destination": "/index.html" }
   ],
   "headers": [
     {

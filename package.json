@@ -11,14 +11,21 @@
     "test:watch": "vitest",
     "tune:calibration": "vitest run --config vitest.tune.config.ts",
     "preview": "vite preview",
-    "generate:graphics": "node scripts/generate_graphics.mjs"
+    "generate:graphics": "node scripts/generate_graphics.mjs",
+    "backtest": "node scripts/backtest/run.mjs",
+    "test:ui": "npm run build && node scripts/test-ui.mjs",
+    "backtest:weights": "node scripts/backtest/compareWeights.mjs",
+    "backtest:weights:report": "node scripts/backtest/weightReport.mjs",
+    "backtest:models": "uv run scripts/backtest/gameModels/run.py",
+    "backtest:deep": "uv run scripts/backtest/gameModels/run.py --deep",
+    "backtest:elo-factors": "uv run scripts/backtest/gameModels/run.py --factors",
+    "backtest:market-fit": "node scripts/backtest/eloFactors/marketFit.mjs --history",
+    "backtest:market-gaps": "node scripts/backtest/eloFactors/marketGaps.mjs"
   },
   "dependencies": {
     "axios": "^1.13.2",
     "clsx": "^2.1.1",
-    "downloadjs": "^1.4.7",
     "html-to-image": "^1.11.13",
-    "i": "^0.3.7",
     "lucide-react": "^0.555.0",
     "posthog-js": "^1.306.1",
     "react": "^19.2.0",
@@ -32,7 +39,6 @@
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.5",
     "@types/react-dom": "^19.2.3",
-    "@vercel/node": "^5.5.13",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.22",
     "eslint": "^9.39.1",
@@ -45,6 +51,6 @@
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
     "vite": "^7.2.4",
-    "vitest": "^2.1.9"
+    "vitest": "^5.1.2"
   }
 }

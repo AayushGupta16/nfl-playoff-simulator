@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { formatProbability } from '../utils/probability';
 import { toPng } from 'html-to-image';
 import type { LeverageNode } from '../simulation/leverageTree';
 import { TeamIcon } from './TeamLogo';
@@ -54,9 +55,10 @@ interface Props {
     mode?: 'interactive' | 'capture';
     /** Shown in the footer as the simulation count used to compute this tree */
     simCount?: number;
+    seasonYear?: number;
 }
 
-export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, mode = 'interactive', simCount }) => {
+export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, mode = 'interactive', simCount, seasonYear }) => {
     // Check if we should split (4 games = 3 levels of grandchildren)
     const shouldSplit = !!rootNode.winBranch && !!rootNode.winBranch.winBranch && !!rootNode.winBranch.winBranch.winBranch;
     const canScenarioCards = !!rootNode.winBranch && !!rootNode.lossBranch;
@@ -162,7 +164,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                         "text-2xl sm:text-4xl font-bold",
                         scenarioOdds > 0.5 ? "text-green-700" : "text-slate-700"
                     )}>
-                        {(Math.floor(scenarioOdds * 10000) / 100).toFixed(2)}%
+                        {formatProbability(scenarioOdds, 2)}
                     </div>
                 </div>
             </div>
@@ -185,7 +187,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                     </div>
                     {typeof simCount === 'number' && simCount > 0 && (
                         <span className="text-[8px] sm:text-[9px] opacity-60 italic">
-                            Based on {simCount.toLocaleString()} simulations
+                            {seasonYear && `${seasonYear} season · `}{simCount.toLocaleString()} simulations
                         </span>
                     )}
                 </div>
@@ -227,7 +229,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                         "text-2xl sm:text-4xl font-bold",
                         node.playoffProb > 0.5 ? "text-green-700" : "text-slate-700"
                     )}>
-                        {(Math.floor(node.playoffProb * 10000) / 100).toFixed(2)}%
+                        {formatProbability(node.playoffProb, 2)}
                     </div>
                 </div>
             </div>
@@ -250,7 +252,7 @@ export const LeverageTreeExport: React.FC<Props> = ({ rootNode, team, onClose, m
                     </div>
                     {typeof simCount === 'number' && simCount > 0 && (
                         <span className="text-[8px] sm:text-[9px] opacity-60 italic">
-                            Based on {simCount.toLocaleString()} simulations
+                            {seasonYear && `${seasonYear} season · `}{simCount.toLocaleString()} simulations
                         </span>
                     )}
                 </div>
@@ -468,37 +470,26 @@ const Edge: React.FC<{ label: string; week?: number; opponent?: string; logo?: s
 const ProbBox: React.FC<{ prob: number; isRoot?: boolean }> = ({ prob, isRoot }) => {
     const val = prob * 100;
     
-    // Nodes: 2 sig figs (integers). Truncate/floor generally.
-    let display = Math.floor(val);
-
-    // Never show 0% if there is a chance (> 0)
-    if (prob > 0 && display === 0) {
-        display = 1;
-    }
-    
-    // Never show 100% unless it is strictly 1 (handled by floor, but good to be sure)
-    // If prob is 1.0, floor is 100. If 0.999, floor is 99.
-
     return (
         <div className={clsx(
             "rounded-xl flex flex-col items-center justify-center border-2 shadow-md transition-all relative overflow-hidden bg-white",
             isRoot ? "w-14 h-14 sm:w-20 sm:h-20 text-sm sm:text-lg" : "w-10 h-10 sm:w-14 sm:h-14 text-[10px] sm:text-xs",
-            display > 90 ? "border-green-500 text-green-800" :
-            display > 50 ? "border-blue-500 text-blue-800" :
-            display > 10 ? "border-orange-500 text-orange-800" :
+            val > 90 ? "border-green-500 text-green-800" :
+            val > 50 ? "border-blue-500 text-blue-800" :
+            val > 10 ? "border-orange-500 text-orange-800" :
             "border-red-500 text-red-800"
         )}>
              {/* Background tint */}
              <div className={clsx(
                  "absolute inset-0 opacity-10",
-                 display > 90 ? "bg-green-500" :
-                 display > 50 ? "bg-blue-500" :
-                 display > 10 ? "bg-orange-500" :
+                 val > 90 ? "bg-green-500" :
+                 val > 50 ? "bg-blue-500" :
+                 val > 10 ? "bg-orange-500" :
                  "bg-red-500"
              )} />
              
             <span className="font-bold relative z-10">
-                {display}<span className="text-[0.8em]">%</span>
+                {formatProbability(prob)}
             </span>
         </div>
     );

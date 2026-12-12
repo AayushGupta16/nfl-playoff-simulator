@@ -4,10 +4,12 @@ import { Link, useLocation } from 'react-router-dom';
 import { clsx } from 'clsx';
 
 interface Props {
+  subtitle?: string;
+  action?: React.ReactNode;
   children: React.ReactNode;
 }
 
-export const Layout: React.FC<Props> = ({ children }) => {
+export const Layout: React.FC<Props> = ({ children, subtitle, action }) => {
   const location = useLocation();
 
   return (
@@ -17,14 +19,16 @@ export const Layout: React.FC<Props> = ({ children }) => {
           <Link to="/" className="flex items-center gap-3 hover:opacity-90 transition-opacity">
             <div>
               <h1 className="text-lg font-bold text-slate-900 leading-none">NFL Playoff Machine</h1>
-              <p className="text-xs text-slate-500 font-medium tracking-wide mt-0.5">Open-source NFL playoff simulator</p>
+              <p className="text-xs text-slate-500 font-medium tracking-wide mt-0.5">{subtitle ?? 'Open-source NFL playoff simulator'}</p>
             </div>
           </Link>
           
           <div className="flex items-center gap-2 sm:gap-4 text-sm">
             
+            {action}
             <Link 
-                to="/methodology" 
+                to="/methodology"
+                aria-label="Methodology"
                 className={clsx(
                     "flex items-center gap-2 px-3 py-2 rounded-md transition-colors text-sm font-medium",
                     location.pathname === '/methodology' 
@@ -37,7 +41,8 @@ export const Layout: React.FC<Props> = ({ children }) => {
             </Link>
 
             <a 
-                href="https://github.com/AayushGupta16/nfl-playoff-simulator" 
+                href="https://github.com/AayushGupta16/nfl-playoff-simulator"
+                aria-label="GitHub repository"
                 target="_blank" 
                 rel="noopener noreferrer"
                 className="flex items-center gap-2 px-3 py-2 rounded-md transition-colors text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"

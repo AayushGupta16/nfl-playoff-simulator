@@ -56,76 +56,19 @@ allGames.forEach(g => {
     scheduleMap.get(g.awayTeamId).push(g.homeTeamId);
 });
 
-// --- SIMULATION LOGIC (COPIED FROM monteCarlo.ts) ---
-
-// First, cache current simulated win/loss/ties for fast lookup
-const teamRecords = new Map();
-statsMap.forEach((stats, tid) => {
-    const w = stats.wins + 0.5 * stats.ties;
-    const total = stats.wins + stats.losses + stats.ties;
-    teamRecords.set(tid, { w, total });
-});
-
-statsMap.forEach((stats, tid) => {
-    const opponents = scheduleMap.get(tid) || [];
-    
-    // Calculate SOS: Combined record of ALL opponents
-    let sosWins = 0;
-    let sosTotal = 0;
-
-    opponents.forEach(oppId => {
-        const rec = teamRecords.get(oppId);
-        if (rec) {
-            sosWins += rec.w;
-            sosTotal += rec.total;
-        }
-    });
-    
-    stats.sos = sosTotal > 0 ? sosWins / sosTotal : 0;
-
-    // Calculate SOV: Combined record of DEFEATED opponents
-    let sovWins = 0;
-    let sovTotal = 0;
-    let victories = 0; 
-    
-    allGames.forEach(g => {
-        const isHome = g.homeTeamId === tid;
-        const isAway = g.awayTeamId === tid;
-        if (!isHome && !isAway) return;
-        
-        const winner = gameResults.get(g.id);
-        if (winner === tid) {
-            const oppId = isHome ? g.awayTeamId : g.homeTeamId;
-            const rec = teamRecords.get(oppId);
-            if (rec) {
-                sovWins += rec.w;
-                sovTotal += rec.total;
-            }
-            victories++;
-        }
-    });
-
-    stats.sov = sovTotal > 0 ? sovWins / sovTotal : 0;
-});
-
-// --- VERIFICATION ---
-
-console.log('Results:');
-console.log('Team A SOS:', statsMap.get('A').sos.toFixed(3), '(Expected: 0.750)');
-console.log('Team A SOV:', statsMap.get('A').sov.toFixed(3), '(Expected: 0.750)');
-console.log('Team B SOS:', statsMap.get('B').sos.toFixed(3), '(Expected: 0.250)');
-console.log('Team B SOV:', statsMap.get('B').sov.toFixed(3), '(Expected: 0.000)');
-
-// Assertions
-const isClose = (a, b) => Math.abs(a - b) < 0.001;
-
-if (isClose(statsMap.get('A').sos, 0.75) && 
-    isClose(statsMap.get('A').sov, 0.75) &&
-    isClose(statsMap.get('B').sos, 0.25) &&
-    isClose(statsMap.get('B').sov, 0.00)) {
-    console.log('\n✅ LOGIC VERIFIED: Calculations match NFL rules (Combined Opponent Record)');
-} else {
-    console.log('\n❌ LOGIC FAILED: Calculations do not match expected values');
-    process.exit(1);
+const winsAgainst = new Map(teams.map(id => [id, []]));
+for (const game of allGames) {
+    const winner = gameResults.get(game.id);
+    winsAgainst.get(winner).push(winner === game.homeTeamId ? game.awayTeamId : game.homeTeamId);
 }
 
+require('./with-simulator.cjs')(async load => {
+    const { computeScheduleStrength } = await load('simulation/scheduleStrength');
+    computeScheduleStrength({ statsMap, scheduleMap, winsAgainst,
+        teamIdToIdx: new Map(teams.map((id, index) => [id, index])), numTeams: teams.length });
+    assert.equal(statsMap.get('A').sos, 0.75);
+    assert.equal(statsMap.get('A').sov, 0.75);
+    assert.equal(statsMap.get('B').sos, 0.25);
+    assert.equal(statsMap.get('B').sov, 0);
+    console.log('All four schedule-strength checks passed.');
+}).catch(error => { console.error(error); process.exitCode = 1; });

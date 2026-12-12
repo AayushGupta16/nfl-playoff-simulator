@@ -19,16 +19,10 @@ export interface Team {
   division: string;
   logo?: string;
   
-  // Simulation Mutable
-  simWins?: number;
-  simLosses?: number;
-  simTies?: number;
-  simDivisionWins?: number;
-  simDivisionLosses?: number;
-  simDivisionTies?: number;
-  simConferenceWins?: number;
-  simConferenceLosses?: number;
-  simConferenceTies?: number;
+  /** Touchdowns scored minus touchdowns allowed in completed regular-season games. */
+  netTouchdowns?: number;
+  /** Log weight of a simulated season in which this team qualifies. */
+  playoffLogWeight?: number;
 }
 
 export interface Game {
@@ -40,6 +34,12 @@ export interface Game {
   awayTeamName: string;
   homeWinProb: number; // 0 to 1
   isFinished: boolean;
+  neutralSite?: boolean;
+  kickoffTimeKnown?: boolean;
+  /** Pregame travel and rest adjustment in home-team Elo points. */
+  homeScheduleElo?: number;
+  /** Offsets the effect of playoff-market fitting on this game's direct quote. */
+  marketLogWeight?: number;
   winnerId?: string;
   date: string; // ISO Date string
   
@@ -48,24 +48,16 @@ export interface Game {
   awayScore?: number;
 }
 
-/** Team Elo data for 538-style simulation */
-export interface TeamEloData {
-  teamId: string;
-  elo: number;
-  preseasonElo: number;
-  expectedWins: number;
-}
-
 export interface SimulationResult {
   teamId: string;
   teamName: string;
   madePlayoffs: number;
-  wonDivision: number; // New
-  madeWildcard: number; // New
-  wonFirstSeed: number; // New (1st Round Bye)
+  wonDivision: number;
+  madeWildcard: number;
+  wonFirstSeed: number;
   totalSimulations: number;
   playoffProb: number;
-  divisionProb: number; // New
-  wildcardProb: number; // New
-  firstSeedProb: number; // New
+  divisionProb: number;
+  wildcardProb: number;
+  firstSeedProb: number;
 }

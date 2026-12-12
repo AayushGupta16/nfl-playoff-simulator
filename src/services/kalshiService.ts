@@ -1,235 +1,114 @@
-/**
- * Kalshi Service - Fetches NFL game odds from Kalshi prediction markets
- * 
- * Kalshi is a regulated prediction market where users trade on event outcomes.
- * We use the KXNFLGAME series which provides moneyline (win/lose) markets.
- * 
- * API Documentation: https://docs.kalshi.com/api-reference
- * 
- * Key Concepts:
- * - Series: A category of markets (e.g., KXNFLGAME for NFL game winners)
- * - Event: A specific game (e.g., KXNFLGAME-25DEC07LAARI for Rams @ Cardinals)
- * - Market: A tradeable contract (e.g., "Rams win" or "Cardinals win")
- * - last_price: Most recent trade price (0-100, represents probability %)
- * 
- * CORS Note: We use a Vite proxy (/api/kalshi -> api.elections.kalshi.com)
- * to avoid browser CORS restrictions. See vite.config.ts.
- */
-
+import { nflTeams } from './nflTeams';
 import { kalshiGet } from './kalshiHttp';
 import type { Game } from '../types';
 
-// In production, we use a serverless function that takes path as a query param
-const IS_PROD = typeof window !== 'undefined' && !window.location.hostname.includes('localhost');
+interface Market {
+    ticker: string;
+    event_ticker: string;
+    yes_bid_dollars?: string;
+    yes_ask_dollars?: string;
+    last_price_dollars?: string;
+    yes_bid?: number;
+    yes_ask?: number;
+    last_price?: number;
+}
 
-// Helper to build URL for Kalshi API calls
-const buildKalshiUrl = (endpoint: string, params?: Record<string, string | number>): string => {
-    if (IS_PROD) {
-        const url = new URL('/api/kalshi', window.location.origin);
-        url.searchParams.set('path', `trade-api/v2/${endpoint}`);
-        if (params) {
-            Object.entries(params).forEach(([key, value]) => {
-                url.searchParams.set(key, String(value));
-            });
-        }
-        return url.toString();
-    } else {
-        const url = new URL(`/api/kalshi/trade-api/v2/${endpoint}`, window.location.origin);
-        if (params) {
-            Object.entries(params).forEach(([key, value]) => {
-                url.searchParams.set(key, String(value));
-            });
-        }
-        return url.toString();
+async function fetchOpenMarkets(series: string): Promise<Market[]> {
+    // The local tuner runs in Node. Browser requests go through the project proxy.
+    const url = typeof window === 'undefined'
+        ? new URL('https://api.elections.kalshi.com/trade-api/v2/markets')
+        : new URL('/api/kalshi/markets', window.location.origin);
+    url.searchParams.set('series_ticker', series);
+    url.searchParams.set('status', 'open');
+    url.searchParams.set('limit', '200');
+    const markets: Market[] = [];
+    const cursors = new Set<string>();
+    while (true) {
+        const { data } = await kalshiGet<{ markets: Market[]; cursor?: string }>(url.toString());
+        markets.push(...data.markets);
+        if (!data.cursor) return markets;
+        if (cursors.has(data.cursor)) throw new Error('Repeated Kalshi pagination cursor.');
+        cursors.add(data.cursor);
+        url.searchParams.set('cursor', data.cursor);
     }
-};
+}
 
-type KalshiMarket = any;
+const NAME_TO_ABBR = Object.fromEntries(Object.values(nflTeams).map(t => [t.name, t.marketCode]));
 
-const fetchAllOpenMarkets = async (
-    seriesTicker: string,
-): Promise<KalshiMarket[]> => {
-    let allMarkets: KalshiMarket[] = [];
-    let cursor: string | undefined = undefined;
-    let pageCount = 0;
-    const MAX_PAGES = 10;
+const aliases: Record<string, string[]> = { LAR: ['LAR', 'LA'], JAC: ['JAC', 'JAX'], WAS: ['WAS', 'WSH'] };
+export function marketCodes(primary: string) {
+    return aliases[primary] ?? [primary];
+}
 
-    do {
-        const params: Record<string, string | number> = {
-            limit: 200,
-            status: 'open',
-            series_ticker: seriesTicker
-        };
-        if (cursor) params.cursor = cursor;
+const ABBR_TO_NAME = Object.fromEntries(Object.values(nflTeams).flatMap(team =>
+    marketCodes(team.marketCode).map(code => [code, team.name])));
 
-        const response = await kalshiGet(buildKalshiUrl('markets', params));
-        const data = response.data;
+const tickerDate = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', year: '2-digit', month: 'short', day: '2-digit',
+});
 
-        if (data.markets) {
-            allMarkets = allMarkets.concat(data.markets);
-        }
+function marketPrice(dollars?: string, cents?: number) {
+    const value = dollars?.trim() ? Number(dollars) : Number(cents) / 100;
+    return Number.isFinite(value) && value >= 0 && value <= 1 ? value : undefined;
+}
 
-        cursor = data.cursor;
-        pageCount++;
-    } while (cursor && pageCount < MAX_PAGES);
+export function marketProbability(m: Market, preferTrade: boolean) {
+    const bid = marketPrice(m.yes_bid_dollars, m.yes_bid);
+    const ask = marketPrice(m.yes_ask_dollars, m.yes_ask);
+    const last = marketPrice(m.last_price_dollars, m.last_price);
+    const trade = last !== undefined && last > 0 ? last : undefined;
+    const midpoint = bid !== undefined && bid > 0 && ask !== undefined && ask < 1 && bid <= ask
+        ? (bid + ask) / 2 : undefined;
+    return preferTrade ? trade ?? midpoint : midpoint ?? trade;
+}
 
-    return allMarkets;
-};
-
-// Map full team names to Kalshi abbreviations
-const NAME_TO_ABBR: Record<string, string> = {
-    "Buffalo Bills": "BUF", "Miami Dolphins": "MIA", "New England Patriots": "NE", "New York Jets": "NYJ",
-    "Baltimore Ravens": "BAL", "Cincinnati Bengals": "CIN", "Cleveland Browns": "CLE", "Pittsburgh Steelers": "PIT",
-    "Houston Texans": "HOU", "Indianapolis Colts": "IND", "Jacksonville Jaguars": "JAC", "Tennessee Titans": "TEN",
-    "Denver Broncos": "DEN", "Kansas City Chiefs": "KC", "Las Vegas Raiders": "LV", "Los Angeles Chargers": "LAC",
-    "Dallas Cowboys": "DAL", "New York Giants": "NYG", "Philadelphia Eagles": "PHI", "Washington Commanders": "WAS",
-    "Chicago Bears": "CHI", "Detroit Lions": "DET", "Green Bay Packers": "GB", "Minnesota Vikings": "MIN",
-    "Atlanta Falcons": "ATL", "Carolina Panthers": "CAR", "New Orleans Saints": "NO", "Tampa Bay Buccaneers": "TB",
-    "Arizona Cardinals": "ARI", "Los Angeles Rams": "LA", "San Francisco 49ers": "SF", "Seattle Seahawks": "SEA"
-};
-
-const ABBR_TO_NAME: Record<string, string> = Object.fromEntries(
-    Object.entries(NAME_TO_ABBR).map(([name, abbr]) => [abbr, name])
-);
-
-const MONTH_MAP: Record<number, string> = {
-    0: 'JAN', 1: 'FEB', 2: 'MAR', 3: 'APR', 4: 'MAY', 5: 'JUN',
-    6: 'JUL', 7: 'AUG', 8: 'SEP', 9: 'OCT', 10: 'NOV', 11: 'DEC'
-};
-
-/**
- * Convert ESPN date to Kalshi date format (e.g., "25DEC07")
- */
-const getKalshiDateStr = (dateStr: string): string => {
-    const d = new Date(dateStr);
-    // Shift for US timezone (games are in US time)
-    const usDate = new Date(d.getTime() - 5 * 60 * 60 * 1000);
-    
-    const year = usDate.getFullYear().toString().slice(2);
-    const month = MONTH_MAP[usDate.getMonth()];
-    const day = usDate.getDate().toString().padStart(2, '0');
-    return `${year}${month}${day}`;
-};
-
-/**
- * Fetch NFL game winner odds from Kalshi's KXNFLGAME series
- * This provides moneyline-style win probabilities with tight spreads
- */
-export const fetchKalshiOdds = async (games: Game[]): Promise<Map<string, number>> => {
-    const oddsMap = new Map<string, number>();
-    
-    try {
-        console.log("Fetching Kalshi KXNFLGAME (moneyline) markets...");
-
-        const allMarkets = await fetchAllOpenMarkets('KXNFLGAME');
-        
-        console.log(`Loaded ${allMarkets.length} moneyline markets from Kalshi`);
-        
-        // Group markets by event (each event = one game, with 2 markets: home win / away win)
-        const marketsByEvent = new Map<string, any[]>();
-        allMarkets.forEach((m: any) => {
-            const evt = m.event_ticker;
-            if (!marketsByEvent.has(evt)) marketsByEvent.set(evt, []);
-            marketsByEvent.get(evt)!.push(m);
-        });
-        
-        console.log(`Found ${marketsByEvent.size} unique game events`);
-        
-        // Match ESPN games to Kalshi events
-        games.forEach(game => {
-            if (game.isFinished) return;
-            
-            const dateStr = getKalshiDateStr(game.date);
-            const homeAbbr = NAME_TO_ABBR[game.homeTeamName] || game.homeTeamName.substring(0, 3).toUpperCase();
-            const awayAbbr = NAME_TO_ABBR[game.awayTeamName] || game.awayTeamName.substring(0, 3).toUpperCase();
-            
-            // Kalshi format: KXNFLGAME-25DEC07AWYHOME (away @ home)
-            const eventTicker = `KXNFLGAME-${dateStr}${awayAbbr}${homeAbbr}`;
-            
-            const eventMarkets = marketsByEvent.get(eventTicker);
-            
-            if (eventMarkets && eventMarkets.length >= 2) {
-                // Find the home team's market
-                const homeMarket = eventMarkets.find((m: any) => 
-                    m.ticker.endsWith(`-${homeAbbr}`)
-                );
-                
-                if (homeMarket && homeMarket.last_price > 0) {
-                    // Use last traded price - this is an actual executed transaction
-                    const prob = Math.max(0.05, Math.min(0.95, homeMarket.last_price / 100));
-                    oddsMap.set(game.id, prob);
-                }
+export function matchGameOdds(games: Game[], markets: Market[]) {
+    const byTicker = new Map(markets.map(m => [m.ticker, m]));
+    const odds = new Map<string, number>();
+    for (const game of games) {
+        if (game.isFinished) continue;
+        const parts = tickerDate.formatToParts(new Date(game.date));
+        const date = ['year', 'month', 'day'].map(key => parts.find(p => p.type === key)!.value).join('').toUpperCase();
+        const home = NAME_TO_ABBR[game.homeTeamName];
+        const away = NAME_TO_ABBR[game.awayTeamName];
+        if (!home || !away) continue;
+        for (const h of marketCodes(home)) {
+            for (const a of marketCodes(away)) {
+                const market = byTicker.get(`KXNFLGAME-${date}${a}${h}-${h}`);
+                const prob = market && marketProbability(market, true);
+                if (prob !== undefined) odds.set(game.id, prob);
             }
-        });
-        
-        console.log(`Mapped Kalshi odds for ${oddsMap.size} games`);
-        
+        }
+    }
+    return odds;
+}
+
+export function matchPlayoffOdds(seasonYear: number, markets: Market[]) {
+    const odds = new Map<string, number>();
+    const event = `KXNFLPLAYOFF-${String(seasonYear + 1).slice(-2)}`;
+    for (const market of markets) {
+        if (market.event_ticker !== event || !market.ticker.startsWith(event + '-')) continue;
+        const code = market.ticker.slice(event.length + 1);
+        const name = ABBR_TO_NAME[code];
+        const prob = marketProbability(market, false);
+        if (name && prob !== undefined) odds.set(name, prob);
+    }
+    return odds;
+}
+
+async function optionalMarkets(series: string) {
+    try {
+        return await fetchOpenMarkets(series);
     } catch (error) {
-        console.warn("Failed to fetch Kalshi odds:", error);
+        console.warn(`Unable to load ${series} markets`, error);
+        return [];
     }
-    
-    return oddsMap;
-};
+}
 
-export const fetchKalshiPlayoffOdds = async (): Promise<Map<string, number>> => {
-    const playoffOdds = new Map<string, number>();
+export async function fetchKalshiOdds(games: Game[]) {
+    return matchGameOdds(games, await optionalMarkets('KXNFLGAME'));
+}
 
-    try {
-        const markets = await fetchAllOpenMarkets('KXNFLPLAYOFF');
-
-        markets.forEach((m: any) => {
-            // Prefer parsing team from title because ticker formats can vary across seasons/products.
-            // Title format (observed): "Will the Buffalo Bills make the playoffs?"
-            let teamName: string | undefined;
-            if (typeof m.title === 'string') {
-                const match = /^Will the (.+) make the playoffs\??$/i.exec(m.title.trim());
-                if (match?.[1]) teamName = match[1].trim();
-            }
-
-            if (!teamName && typeof m.ticker === 'string') {
-                // Fallback: attempt to parse team abbreviation from ticker.
-                // Example format (historical): KXNFLPLAYOFF-26-KC
-                const parts = m.ticker.split('-');
-                const abbr = parts.length >= 2 ? parts[parts.length - 1] : undefined;
-                if (abbr) {
-                    const abbrAliases: Record<string, string> = {
-                        // Kalshi/ESPN abbreviation variants
-                        JAX: 'Jacksonville Jaguars',
-                        JAC: 'Jacksonville Jaguars',
-                        WSH: 'Washington Commanders',
-                        WAS: 'Washington Commanders',
-                        LAR: 'Los Angeles Rams',
-                        LA: 'Los Angeles Rams',
-                    };
-                    teamName = ABBR_TO_NAME[abbr] ?? abbrAliases[abbr];
-                }
-            }
-
-            if (!teamName) return;
-
-            // For "make playoffs" markets, `last_price` can be 0 (no trades) or stale.
-            // Prefer the quoted market: midpoint of bid/ask when available, else fall back.
-            const yesBid = typeof m.yes_bid === 'number' ? m.yes_bid : 0;
-            const yesAsk = typeof m.yes_ask === 'number' ? m.yes_ask : 0;
-            const last = typeof m.last_price === 'number' ? m.last_price : 0;
-
-            let prob: number | undefined;
-            if (yesBid > 0 && yesAsk > 0) prob = (yesBid + yesAsk) / 200;
-            else if (yesAsk > 0) prob = yesAsk / 100;
-            else if (yesBid > 0) prob = yesBid / 100;
-            else if (last > 0) prob = last / 100;
-
-            if (prob === undefined) return;
-            // Guardrails: avoid 0/1 exact probabilities from thin quotes.
-            prob = Math.max(0.01, Math.min(0.99, prob));
-
-            playoffOdds.set(teamName, prob);
-        });
-        
-        console.log(`Loaded Kalshi playoff odds for ${playoffOdds.size} teams`);
-    } catch (err) {
-        console.warn('Failed to fetch Kalshi playoff odds:', err);
-    }
-
-    return playoffOdds;
-};
+export async function fetchKalshiPlayoffOdds(seasonYear: number) {
+    return matchPlayoffOdds(seasonYear, await optionalMarkets('KXNFLPLAYOFF'));
+}

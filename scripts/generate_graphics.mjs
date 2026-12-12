@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import process from 'node:process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 
-import { createServer } from 'vite';
+import { build, preview } from 'vite';
 
 // Playwright is used to render the React UI and screenshot the win/loss cards.
 // Install once:
@@ -27,11 +28,11 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv);
 const simCount = Number(args.sims ?? args.simCount ?? 50000);
-const outDir = String(args.outDir ?? 'graphics');
 const headless = String(args.headless ?? 'true') !== 'false';
-const concurrency = Math.max(1, Number(args.concurrency ?? args.threads ?? 4));
+const concurrency = Number(args.concurrency ?? args.threads ?? 4);
+if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error("Invalid graphics concurrency");
 
-if (!Number.isFinite(simCount) || simCount <= 0) {
+if (!Number.isSafeInteger(simCount) || simCount <= 0 || simCount > 0xffffffff) {
   console.error(`Invalid --sims value: ${args.sims}`);
   process.exit(1);
 }
@@ -45,7 +46,6 @@ class ProgressTracker {
     this.completed = 0;
     this.skipped = 0;
     this.startTime = Date.now();
-    this.teamTimes = [];
   }
 
   tick(teamName, wasSkipped = false) {
@@ -99,159 +99,165 @@ console.log(`\n${'═'.repeat(60)}`);
 console.log(`  NFL Playoff Leverage Tree Graphics Generator`);
 console.log(`${'═'.repeat(60)}`);
 console.log(`  Sims per node:  ${simCount.toLocaleString()}`);
-console.log(`  Output dir:     ${outDir}`);
 console.log(`  Concurrency:    ${concurrency} parallel workers`);
 console.log(`  Headless:       ${headless}`);
 console.log(`${'═'.repeat(60)}\n`);
 
-const server = await createServer({
-  logLevel: 'error',
-  server: {
-    port: Number(args.port ?? 5179),
-    strictPort: false,
-  }
-});
-
-await server.listen();
-const address = server.httpServer?.address();
-const port =
-  typeof address === 'object' && address && 'port' in address ? address.port : 5179;
-const baseUrl = `http://localhost:${port}`;
-
-console.log(`[init] Vite server running at ${baseUrl}`);
-
-// ─────────────────────────────────────────────────────────────
-// Browser setup
-// ─────────────────────────────────────────────────────────────
-const browser = await chromium.launch({ headless });
-
-// Create a "scout" page to get the team list and wait for calibration
-console.log(`[init] Loading team data and calibrating Elo...`);
-const scoutPage = await browser.newPage({
-  viewport: { width: 1800, height: 1200 },
-  deviceScaleFactor: 2,
-});
-
-// Use 'domcontentloaded' instead of 'networkidle' since the page fetches external APIs
-await scoutPage.goto(`${baseUrl}/graphics`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-// Wait for data load + calibration (can take 60+ seconds)
-await scoutPage.waitForFunction(() => window.__GRAPHICS_READY__ === true, null, { timeout: 5 * 60 * 1000 });
-
-/** @type {{id: string, name: string, logo?: string}[]} */
-const teams = await scoutPage.evaluate(() => window.__GRAPHICS_TEAMS__ ?? []);
-console.log(`[init] ${teams.length} teams loaded. Starting generation...\n`);
-
-await scoutPage.close();
-
-// ─────────────────────────────────────────────────────────────
-// Worker function (processes one team on a dedicated page)
-// ─────────────────────────────────────────────────────────────
-async function processTeam(team, pagePool, progress) {
-  // Get a page from the pool
-  const page = pagePool.pop();
-  if (!page) throw new Error('No page available');
-
-  try {
-    // Ensure page is at /graphics and ready
-    const currentUrl = page.url();
-    if (!currentUrl.includes('/graphics')) {
-      await page.goto(`${baseUrl}/graphics`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-      await page.waitForFunction(() => window.__GRAPHICS_READY__ === true, null, { timeout: 5 * 60 * 1000 });
-    }
-
-    /** @type {{included: boolean, dirName: string, title: string, team: {id: string, name: string}, week: number | null}} */
-    const res = await page.evaluate(async ({ teamId, sims }) => {
-      // @ts-ignore - injected by /graphics route
-      return await window.__GRAPHICS_GENERATE__(teamId, sims);
-    }, { teamId: team.id, sims: simCount });
-
-    if (!res.included) {
-      progress.tick(team.name, true);
-      pagePool.push(page);
-      return;
-    }
-
-    const teamDir = path.join(outDir, res.dirName);
-    await mkdir(teamDir, { recursive: true });
-    await writeFile(path.join(teamDir, 'title.txt'), `${res.title}\n`, 'utf8');
-
-    // Ensure the rendered cards are for the current team before screenshotting.
-    await page.waitForFunction(
-      (teamName) => {
-        const el = document.querySelector('[data-testid="graphics-win"]');
-        return !!el && (el.textContent ?? '').includes(teamName);
-      },
-      team.name,
-      { timeout: 10 * 60 * 1000 }
-    );
-
-    // Wait for logos to load from ESPN CDN
-    await page.waitForTimeout(5000);
-
-    const winCard = page.locator('[data-testid="graphics-win"]');
-    const lossCard = page.locator('[data-testid="graphics-loss"]');
-
-    await winCard.screenshot({ path: path.join(teamDir, 'win.png') });
-    await lossCard.screenshot({ path: path.join(teamDir, 'loss.png') });
-
-    progress.tick(team.name, false);
-  } finally {
-    // Return page to pool
-    pagePool.push(page);
-  }
-}
-
-// ─────────────────────────────────────────────────────────────
-// Pool-based parallel execution
-// ─────────────────────────────────────────────────────────────
-async function runWithPool(items, poolSize, worker) {
-  const results = [];
-  const executing = new Set();
-
-  for (const item of items) {
-    const p = worker(item).then((result) => {
-      executing.delete(p);
-      return result;
-    });
-    results.push(p);
-    executing.add(p);
-
-    if (executing.size >= poolSize) {
-      await Promise.race(executing);
-    }
-  }
-
-  return Promise.all(results);
-}
-
-// ─────────────────────────────────────────────────────────────
-// Main execution
-// ─────────────────────────────────────────────────────────────
+const bundle = await mkdtemp(path.join(tmpdir(), 'nfl-graphics-build-'));
+let server;
+let browser;
 try {
-  // Create page pool
-  console.log(`[init] Creating ${concurrency} browser pages...`);
-  const pagePool = [];
-  for (let i = 0; i < concurrency; i++) {
-    const page = await browser.newPage({
-      viewport: { width: 1800, height: 1200 },
-      deviceScaleFactor: 2,
-    });
-    await page.goto(`${baseUrl}/graphics`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-    await page.waitForFunction(() => window.__GRAPHICS_READY__ === true, null, { timeout: 5 * 60 * 1000 });
-    pagePool.push(page);
-  }
-  console.log(`[init] Page pool ready. Starting parallel generation...\n`);
+  // A dev server can reload a page mid-tree when a dependency changes.
+  // Build an isolated production renderer once for the entire batch.
+  const buildOptions = { outDir: bundle, emptyOutDir: true };
+  await build({ logLevel: 'error', build: buildOptions });
+  server = await preview({ logLevel: 'error', build: buildOptions,
+    preview: { host: '127.0.0.1', port: Number(args.port ?? 5179), strictPort: false } });
+  const address = server.httpServer.address();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  browser = await chromium.launch({ headless });
+  await runBatch(browser, baseUrl);
+} finally {
+  await browser?.close();
+  await server?.close();
+  await rm(bundle, { recursive: true, force: true });
+}
 
-  const progress = new ProgressTracker(teams.length);
-
-  // Process teams in parallel with pool
-  await runWithPool(teams, concurrency, async (team) => {
-    await processTeam(team, pagePool, progress);
+async function runBatch(browser, baseUrl) {
+  const context = await browser.newContext({ viewport: { width: 1800, height: 1200 }, deviceScaleFactor: 2 });
+  const responses = new Map();
+  // All pages rendering this batch use the same successful schedule and market responses.
+  await context.route('**/api/**', async route => {
+    const key = route.request().url();
+    let pending = responses.get(key);
+    if (!pending) {
+      pending = route.fetch().then(async response => {
+        const data = { status: response.status(), contentType: 'application/json', body: await response.text() };
+        await response.dispose();
+        return data;
+      });
+      responses.set(key, pending);
+    }
+    try {
+      const result = await pending;
+      if (result.status !== 200 && responses.get(key) === pending) responses.delete(key);
+      await route.fulfill(result);
+    } catch {
+      if (responses.get(key) === pending) responses.delete(key);
+      await route.abort();
+    }
   });
 
-  progress.summary();
+  async function openPage() {
+    const page = await context.newPage();
+    await page.goto(`${baseUrl}/graphics`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    await page.waitForFunction(() => window.__GRAPHICS_READY__ || document.querySelector('.text-red-700'), null, { timeout: 60_000 });
+    if (!await page.evaluate(() => window.__GRAPHICS_READY__)) throw new Error('The graphics page could not load its season.');
+    return page;
+  }
 
-} finally {
-  await browser.close().catch(() => {});
-  await server.close();
+  const first = await openPage();
+  const { teams, season } = await first.evaluate(() => ({ teams: window.__GRAPHICS_TEAMS__, season: window.__GRAPHICS_SEASON__ }));
+  if (teams?.length !== 32 || !season) throw new Error('Incomplete graphics season.');
+  const outDir = String(args.outDir ?? path.join('graphics', String(season.year), season.week ? `week-${season.week}` : 'final'));
+  await mkdir(outDir, { recursive: true });
+  const stage = await mkdtemp(path.join(outDir, '.render-'));
+  console.log(`[init] Rendering ${teams.length} teams for ${outDir}`);
+  const queue = [...teams];
+  const progress = new ProgressTracker(teams.length);
+  const included = new Set();
+  async function render(page) {
+    while (queue.length) {
+      const team = queue.shift();
+      const result = await renderTeam(team, page, stage);
+      if (result.included) included.add(result.dirName);
+      progress.tick(team.name, !result.included);
+    }
+  }
+  const pages = [first, ...await Promise.all(Array.from({ length: Math.min(teams.length, concurrency) - 1 }, openPage))];
+  const workers = await Promise.allSettled(pages.map(render));
+  const failure = workers.find(worker => worker.status === 'rejected');
+  if (failure) {
+    await rm(stage, { recursive: true, force: true });
+    throw failure.reason;
+  }
+
+  await publishBatch(outDir, stage, teams, included);
+  progress.summary();
+}
+
+async function publishBatch(outDir, stage, teams, included) {
+  const archive = path.join(outDir, '.previous', path.basename(stage));
+  const names = ['win.png', 'loss.png', 'title.txt'];
+  const lock = path.join(outDir, '.publishing');
+  // Concurrent renders are independent. Only one can replace the visible files.
+  await mkdir(lock).catch(error => {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Error(`A batch is already being published to ${outDir}. Rendered files are in ${stage}.`);
+  });
+  const moves = [];
+  async function move(from, to) {
+    await mkdir(path.dirname(to), { recursive: true });
+    await rename(from, to);
+    moves.push({ from, to });
+  }
+  try {
+    for (const team of teams) {
+      const dirName = team.name.trim().replace(/\s+/g, '_');
+      const target = path.join(outDir, dirName);
+      const previous = await readdir(target).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+      for (const file of names.filter(name => previous.includes(name))) {
+        await move(path.join(target, file), path.join(archive, dirName, file));
+      }
+      if (included.has(dirName)) {
+        for (const file of names) await move(path.join(stage, dirName, file), path.join(target, file));
+      } else if (previous.length && previous.every(file => names.includes(file))) {
+        await rmdir(target);
+      }
+    }
+  } catch (error) {
+    for (const { from, to } of moves.reverse()) {
+      await mkdir(path.dirname(from), { recursive: true });
+      await rename(to, from);
+    }
+    throw error;
+  } finally {
+    await rmdir(lock);
+  }
+  await rm(stage, { recursive: true, force: true });
+}
+
+async function renderTeam(team, page, stage) {
+  const res = await page.evaluate(async ({ teamId, sims }) => {
+    // @ts-ignore - injected by /graphics route
+    return await window.__GRAPHICS_GENERATE__(teamId, sims);
+  }, { teamId: team.id, sims: simCount });
+
+  if (!res.included) return res;
+
+  const teamDir = path.join(stage, res.dirName);
+  await mkdir(teamDir, { recursive: true });
+  await writeFile(path.join(teamDir, 'title.txt'), `${res.title}\n`, 'utf8');
+
+  // Ensure the rendered cards are for the current team before screenshotting.
+  await page.waitForFunction(
+    (teamName) => {
+      const heading = document.querySelector('[data-testid="graphics-win"] h1');
+      return heading?.textContent?.trim() === teamName;
+    },
+    team.name,
+    { timeout: 10 * 60 * 1000 }
+  );
+
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('[data-testid^="graphics-"] img')].every(img => img.complete)
+  );
+
+  const winCard = page.locator('[data-testid="graphics-win"]');
+  const lossCard = page.locator('[data-testid="graphics-loss"]');
+
+  await winCard.screenshot({ path: path.join(teamDir, 'win.png') });
+  await lossCard.screenshot({ path: path.join(teamDir, 'loss.png') });
+
+  return res;
 }

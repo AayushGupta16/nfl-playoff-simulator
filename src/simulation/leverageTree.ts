@@ -22,6 +22,7 @@ interface TreeContext {
     baseOdds: Map<string, number>;
     baseElos: Map<string, number>;
     simCount: number;
+    seed?: number;
 }
 
 // Wrapper to setup recursion
@@ -31,12 +32,14 @@ export const generateLeverageTree = (
     games: Game[],
     odds: Map<string, number>,
     elos: Map<string, number>,
-    simCount: number = 500 // Lower sim count for tree nodes for speed
+    simCount: number = 500,
+    picks: Map<string, string> = new Map(),
+    seed?: number
 ): LeverageNode => {
     // 1. Identify relevant upcoming games for this team
     const teamGames = games
-        .filter(g => !g.isFinished && (g.homeTeamId === teamId || g.awayTeamId === teamId))
-        .sort((a, b) => a.week - b.week)
+        .filter(g => !g.isFinished && !picks.has(g.id) && (g.homeTeamId === teamId || g.awayTeamId === teamId))
+        .sort((a, b) => Date.parse(a.date) - Date.parse(b.date) || a.week - b.week)
         .slice(0, 4); // Max 4 games
         
     const ctx: TreeContext = {
@@ -45,10 +48,10 @@ export const generateLeverageTree = (
         allGames: games,
         baseOdds: odds,
         baseElos: elos,
-        simCount
+        simCount, seed
     };
     
-    return buildTreeRecursive(ctx, teamGames, 0, new Map());
+    return buildTreeRecursive(ctx, teamGames, 0, picks);
 };
 
 const buildTreeRecursive = (
@@ -64,7 +67,7 @@ const buildTreeRecursive = (
         ctx.simCount,
         ctx.baseOdds,
         ctx.baseElos,
-        picks
+        picks, {}, ctx.seed
     );
     const prob = teamResults.find(t => t.teamId === ctx.teamId)?.playoffProb ?? 0;
     
